@@ -1,5 +1,5 @@
 
-pycache/
+__pycache__/
 *.py[cod]
 *$py.class
 *.so
@@ -16,7 +16,7 @@ env/
 
 temp.pdf
 qdrant_storage/
-*.sqlite
+*.sqlite*
 *.db
 
 .DS_Store

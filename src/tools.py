@@ -1,5 +1,6 @@
 """Retrieval + re-ranking, exposed as LangChain tools for the agent."""
 
+import re
 from functools import lru_cache
 from typing import Optional, Sequence
 
@@ -88,7 +89,11 @@ def search_documents(query: str) -> str:
     questions like 'what is this document about'."""
     results = retrieve(query)
     if not results:
-        return "No relevant passages found in the documents."
+        return (
+            "NO RESULTS. The documents contain no information about this query. "
+            "Tell the user you could not find it in the document. "
+            "Do not answer from your own knowledge."
+        )
 
     blocks = []
     for doc, _score in results:
@@ -100,9 +105,10 @@ def search_documents(query: str) -> str:
 
 @tool
 def get_document_overview() -> str:
-    """Get a high-level summary of the uploaded document(s). Use this for
-    broad questions such as 'what is this document about?', 'summarize this',
-    or 'what topics does it cover?'. Takes no input."""
+    """Get a summary of the WHOLE uploaded document. Use ONLY when the user
+    asks what the entire document is about or asks for a summary of the entire
+    document. NEVER use for greetings, thanks, specific facts, or follow-up
+    questions; use search_documents for those. Takes no input."""
     docs = dp.list_documents()
     if _active_doc_ids:
         docs = [d for d in docs if d["doc_id"] in _active_doc_ids]
@@ -112,6 +118,10 @@ def get_document_overview() -> str:
     parts = []
     for d in docs:
         summary = dp.get_summary(d["doc_id"]) or "(no summary available)"
+        # Drop a leading "Here is a concise overview..." line the LLM sometimes adds.
+        summary = re.sub(
+            r"^\s*(?:here is|here's)[^\n]*\n+", "", summary, flags=re.IGNORECASE
+        )
         parts.append(f"Document: {d['source']}\n{summary}")
     return "\n\n".join(parts)
 
