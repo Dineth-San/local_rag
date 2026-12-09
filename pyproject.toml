@@ -1,0 +1,25 @@
+[project]
+name = "cv-lab"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { email = "dineth.s.kaluarachchi@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "huggingface-hub>=2.4.0",
+    "numpy>=2.5.4",
+    "ollama>=0.6.3",
+    "opencv-python>=5.0.0.93",
+    "pymupdf>=2.1",
+    "remotezip>=0.12.6",
+    "ultralytics>=8.4.212",
+]
+
+[project.scripts]
+cv-lab = "cv_lab:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
