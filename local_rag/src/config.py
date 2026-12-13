@@ -31,6 +31,14 @@ RETRIEVE_K = 40          # candidates pulled from Qdrant
 RERANK_TOP_N = 5         # chunks sent to the LLM
 RERANK_MIN_SCORE = 0.0  # tune in step 5 (see below)
 
+# Link-aware retrieval (Phase C): a text hit that mentions "Figure 1" also brings
+# the figure chunk; figure/table hits bring their caption + mentioning sentences.
+LINK_EXPANSION = True
+LINK_EXPANSION_BLOCK_TYPES = ("figure", "table")
+LINK_EXPANSION_MAX_DOCS = 3       # extra chunks added after the ranked results
+LINK_EXPANSION_MAX_PER_LABEL = 1  # one piece is enough; direct search finds the rest
+LINK_CONTEXT_MAX_CHARS = 1200     # truncate the bundle appended to a figure/table hit
+
 MAX_TOOL_CALLS = 3
 HISTORY_TURNS = 6
 AGENT_TEMPERATURE = 0
@@ -38,7 +46,7 @@ MEMORY_DB_PATH = "chat_memory.sqlite"
 
 # Vision (Phase 5)
 USE_LAYOUT_PIPELINE = True
-CV_LAB_DIR = "/Users/dineth./Desktop/cv-lab/src"   # run `pwd` in cv-lab to check
+CV_LAB_DIR = "/Users/dineth./Desktop/intel_rag/cv-lab/src"   # run `pwd` in cv-lab to check
 CV_PYTHON = ""                  # empty = auto-find cv-lab's .venv
 LAYOUT_MODEL_OVERRIDE = ""      # empty = use LAYOUT_MODEL from cv_config.
 

@@ -2,8 +2,8 @@
 
 YOLO says WHERE things are. These helpers read what is there, using the PDF's own data:
 
-* text: whole WORDS whose centre lies inside the detected box. A box that clips the first letters
-  of a word ("storical") still returns the whole word ("Historical"), and spacing is exact.
+* text: whole WORDS that lie (at least 15%) inside the detected box. A box that clips the first
+  letters of a word ("storical") still returns the whole word ("Historical"), and spacing is exact.
 * tables: PyMuPDF finds the grid; each cell is then filled from the words inside it. (PyMuPDF's own
   cell text interleaves characters when text overflows a narrow column: "NeedV [a1s]wani".)
 * images: the PDF's embedded images give exact positions, so detected picture boxes can be
@@ -62,10 +62,30 @@ def page_words(page) -> list[tuple]:
     return page.get_text("words")
 
 
-def words_in_box(words: list[tuple], bbox: Box, pad: float = 2.0) -> list[tuple]:
+def words_in_box(words: list[tuple], bbox: Box, pad: float = 2.0,
+                 min_overlap: float | None = None) -> list[tuple]:
+    """Words belonging to a box.
+
+    min_overlap=None: a word counts if its centre is inside the (padded) box. Use this for table
+    cells, which tile the page, so a word is never assigned to two cells.
+    min_overlap=0.15: a word counts if at least 15% of its WIDTH lies inside the (padded) box. Use
+    this for text regions: a detector box that starts inside the last letter of "Ali" still
+    returns "Ali", while words clearly outside the box (other columns) have no overlap at all.
+    The word's vertical centre must lie inside the box in both modes."""
     x0, y0, x1, y1 = bbox
-    return [w for w in words
-            if x0 - pad <= (w[0] + w[2]) / 2 <= x1 + pad and y0 - pad <= (w[1] + w[3]) / 2 <= y1 + pad]
+    out = []
+    for w in words:
+        if not (y0 - pad <= (w[1] + w[3]) / 2 <= y1 + pad):
+            continue
+        if min_overlap is None:
+            if x0 - pad <= (w[0] + w[2]) / 2 <= x1 + pad:
+                out.append(w)
+        else:
+            width = w[2] - w[0]
+            overlap = min(w[2], x1 + pad) - max(w[0], x0 - pad)
+            if width > 0 and overlap / width >= min_overlap:
+                out.append(w)
+    return out
 
 
 def words_to_text(ws: list[tuple], join_lines: bool = True) -> str:
@@ -78,8 +98,43 @@ def words_to_text(ws: list[tuple], join_lines: bool = True) -> str:
     return clean_pdf_text(text) if join_lines else text
 
 
-def read_region_text(words: list[tuple], bbox: Box, pad: float = 2.0) -> str:
-    return words_to_text(words_in_box(words, bbox, pad))
+def group_lines(ws: list[tuple]) -> list[dict]:
+    """Words -> lines [{'text', 'bbox'}], top to bottom, using the PDF's own line grouping."""
+    lines: dict[tuple, list] = {}
+    for w in ws:
+        lines.setdefault((w[5], w[6]), []).append(w)
+    out = []
+    for group in lines.values():
+        group = sorted(group, key=lambda w: w[0])
+        out.append({
+            "text": " ".join(w[4] for w in group),
+            "bbox": [min(w[0] for w in group), min(w[1] for w in group),
+                     max(w[2] for w in group), max(w[3] for w in group)],
+        })
+    out.sort(key=lambda ln: (round(ln["bbox"][1] / 2), ln["bbox"][0]))
+    return out
+
+
+def read_region_text(words: list[tuple], bbox: Box, pad: float = 2.0, min_overlap: float = 0.15) -> str:
+    return words_to_text(words_in_box(words, bbox, pad, min_overlap))
+
+
+def recover_caption_prefix(words: list[tuple], bbox: Box, text: str, max_gap: float = 45.0) -> str:
+    """If a caption's text starts with its number ("2. The structure ...") because the detected box
+    began just after the word "Figure"/"Fig."/"Table", put that word back (read from the PDF)."""
+    if not re.match(r"^\s*\d+\s*[.:)\-–—]", text):
+        return text
+    best = None
+    for w in words:
+        if w[4].lower().rstrip(".:") not in ("figure", "fig", "table"):
+            continue
+        cy = (w[1] + w[3]) / 2
+        if not (bbox[1] - 4 <= cy <= bbox[1] + 16):  # on the caption's first line
+            continue
+        gap = bbox[0] - w[2]
+        if -3 <= gap <= max_gap and (best is None or gap < best[0]):
+            best = (gap, w[4])
+    return f"{best[1]} {text.lstrip()}" if best else text
 
 
 # ---------------------------------------------------------------------------

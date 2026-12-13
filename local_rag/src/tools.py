@@ -12,6 +12,7 @@ from qdrant_client import models
 
 import config
 import document_processor as dp
+import link_context as LC
 
 # Which documents the agent may search. None = all documents.
 # (Module-level state is fine for a single-user local app.)
@@ -73,7 +74,8 @@ def retrieve(
     )
     if config.RERANK_MIN_SCORE is not None:
         ranked = [(d, s) for d, s in ranked if s >= config.RERANK_MIN_SCORE]
-    return ranked[:top_n]
+    top = ranked[:top_n]
+    return LC.expand_results(top, dp.find_linked_chunks)
 
 
 # ---------------------------------------------------------------------------
@@ -95,11 +97,7 @@ def search_documents(query: str) -> str:
             "Do not answer from your own knowledge."
         )
 
-    blocks = []
-    for doc, _score in results:
-        m = doc.metadata
-        blocks.append(f"[Source: {m.get('source', '?')}, page {m.get('page', '?')}]\n"
-                      f"{doc.page_content}")
+    blocks = [LC.format_result(doc) for doc, _score in results]
     return "\n\n---\n\n".join(blocks)
 
 

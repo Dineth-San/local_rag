@@ -31,6 +31,8 @@ MY_FIGURE_QUESTIONS: list[tuple[str, list[str]]] = [
 ]
 
 # Text that must NOT appear in any indexed chunk (running headers, page numbers, ...).
+# The page-1 journal citation legitimately contains "Appl. Sci. 2024"; only that page
+# is exempt from the journal-name check.
 NOISE_STRINGS = ["Appl. Sci. 2024", " of 27"]
 # ---------------------------------------------------------------------------
 
@@ -104,9 +106,10 @@ def section_b() -> list[dict]:
     else:
         skip("table chunks", "none indexed")
 
-    noisy = [(s, c["page"]) for s in NOISE_STRINGS for c in chunks if s in c["text"]]
+    noisy = [(s, c["page"]) for s in NOISE_STRINGS for c in chunks
+             if s in c["text"] and not (s == "Appl. Sci. 2024" and c["page"] == 1)]
     ck("no running-header / page-number noise inside chunks", not noisy,
-       f"found {noisy[:4]}  (edit NOISE_STRINGS if these are legitimate text)")
+       f"found {noisy[:4]}  (edit NOISE_STRINGS if this is legitimate text)")
     return chunks
 
 

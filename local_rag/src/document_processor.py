@@ -1,7 +1,7 @@
 """Ingestion pipeline: PDF -> semantic chunks -> hybrid Qdrant collection."""
 
 import hashlib
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
@@ -228,6 +228,51 @@ def document_exists(doc_id: str) -> bool:
         config.COLLECTION_NAME, count_filter=_doc_filter(doc_id), exact=True
     ).count
     return n > 0
+
+
+def find_linked_chunks(
+    doc_id: str,
+    labels: Sequence[str],
+    block_types: Sequence[str] = ("figure", "table"),
+    limit: int = 20,
+) -> list[Document]:
+    """Figure/table chunks for the given labels, in page order (link-aware retrieval)."""
+    labels = [label for label in labels if label]
+    if not labels or limit <= 0:
+        return []
+    ensure_collection()
+    must = [
+        models.FieldCondition(
+            key="metadata.doc_id", match=models.MatchValue(value=doc_id)
+        ),
+        models.FieldCondition(
+            key="metadata.type", match=models.MatchValue(value="chunk")
+        ),
+        models.FieldCondition(
+            key="metadata.label", match=models.MatchAny(any=labels)
+        ),
+    ]
+    if block_types:
+        must.append(
+            models.FieldCondition(
+                key="metadata.block_type", match=models.MatchAny(any=list(block_types))
+            )
+        )
+    points, _ = _client.scroll(
+        config.COLLECTION_NAME,
+        scroll_filter=models.Filter(must=must),
+        limit=limit,
+        with_payload=True,
+    )
+    docs = [
+        Document(
+            page_content=p.payload.get("page_content", ""),
+            metadata=p.payload.get("metadata", {}),
+        )
+        for p in points
+    ]
+    docs.sort(key=lambda d: (d.metadata.get("page", 0), d.metadata.get("chunk_index", 0)))
+    return docs
 
 
 def ingest_pdf(path: str, filename: str, progress: ProgressFn = None) -> dict:

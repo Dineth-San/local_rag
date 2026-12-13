@@ -26,7 +26,9 @@ import cv2
 import numpy as np
 import pymupdf
 
+import bundles as BN
 import cv_config as C
+import links as LK
 import pdf_extract as X
 import phase1_layout as L
 
@@ -226,6 +228,186 @@ def attach_captions(blocks: list[dict]) -> None:
             drop(best, "attached to table/figure")
 
 
+CAPTIONABLE = {"Section-header", "Text", "Title", "List-item", "Caption"}
+
+
+def _gaps(a: list[float], b: list[float]) -> tuple[float, float]:
+    """Horizontal and vertical gap between two boxes (negative when they overlap on that axis)."""
+    return max(a[0], b[0]) - min(a[2], b[2]), max(a[1], b[1]) - min(a[3], b[3])
+
+
+def merge_nearby_pictures(blocks: list[dict], gap: float, stats: Counter) -> None:
+    """Panels of one figure are often detected as several pictures. Merge touching or very close ones."""
+    pics = [b for b in blocks if b["keep"] and b["cls"] == "Picture"]
+    changed = True
+    while changed:
+        changed = False
+        for i, a in enumerate(pics):
+            for b in pics[i + 1:]:
+                if not (a["keep"] and b["keep"]):
+                    continue
+                hg, vg = _gaps(a["bbox_pt"], b["bbox_pt"])
+                if min(hg, vg) <= 0 and max(hg, vg) <= gap:  # side by side or stacked, not diagonal
+                    a["bbox_pt"] = [round(v, 1) for v in X.union(a["bbox_pt"], b["bbox_pt"])]
+                    a["box_source"] = "merged"
+                    drop(b, "merged into neighbouring picture")
+                    stats["pictures_merged"] += 1
+                    changed = True
+
+
+def fix_captions(blocks: list[dict], words: list[tuple], stats: Counter) -> None:
+    """Detectors often label captions as Section-header or Text. A paragraph that starts with
+    "Figure N." / "Table N." IS a caption: restore a clipped prefix and set the class."""
+    for b in blocks:
+        if not (b["keep"] and b["cls"] in CAPTIONABLE and b["text"]):
+            continue
+        fixed = X.recover_caption_prefix(words, b["bbox_pt"], b["text"])
+        if fixed != b["text"]:
+            b["text"] = fixed
+            stats["caption_prefix_recovered"] += 1
+        if b["cls"] != "Caption" and len(b["text"]) <= 1200 and LK.caption_label(b["text"]):
+            b["reclassified_from"] = b["cls"]
+            b["cls"] = "Caption"
+            stats["caption_reclassified"] += 1
+
+
+def _iou(a: list[float], b: list[float]) -> float:
+    iw, ih = -_gaps(a, b)[0], -_gaps(a, b)[1]
+    inter = max(iw, 0) * max(ih, 0)
+    union_area = X.box_area(a) + X.box_area(b) - inter
+    return inter / union_area if union_area > 0 else 0.0
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+def _duplicate_loser(a: dict, b: dict, min_iou: float):
+    """If a and b are the same content detected twice, return the one to drop (else None)."""
+    iou = _iou(a["bbox_pt"], b["bbox_pt"])
+    if iou >= min_iou:                                   # near-identical boxes: keep the surer one
+        return a if a["conf"] < b["conf"] else b
+    ta, tb = " ".join(_tokens(a["text"])), " ".join(_tokens(b["text"]))
+    if iou > 0.15 and len(ta) >= 15 and len(tb) >= 15 and ta[:40] == tb[:40]:
+        return a if len(ta) < len(tb) else b             # same text, different boxes: keep the fuller one
+    small, big = (a, b) if X.box_area(a["bbox_pt"]) <= X.box_area(b["bbox_pt"]) else (b, a)
+    if small["cls"] in ("Formula", "Text", "List-item", "Footnote") and \
+            X.frac_inside(small["bbox_pt"], big["bbox_pt"]) >= 0.85:
+        ts, tbig = set(_tokens(small["text"])), set(_tokens(big["text"]))
+        if ts and len(ts & tbig) / len(ts) >= 0.9:       # a part-box whose words are all in the big box
+            return small
+    return None
+
+
+def dedupe_overlaps(blocks: list[dict], min_iou: float, stats: Counter) -> None:
+    """The same content detected twice (two classes, a thin box and a fuller box, a box inside a box)."""
+    texty = [b for b in blocks if b["keep"] and b["cls"] in TEXT_CLASSES and b["text"]]
+    for i, a in enumerate(texty):
+        for b in texty[i + 1:]:
+            if a["keep"] and b["keep"]:
+                loser = _duplicate_loser(a, b, min_iou)
+                if loser is not None:
+                    drop(loser, "duplicate of an overlapping region")
+                    stats["overlaps_dropped"] += 1
+
+
+def merge_overlapping_tables(blocks: list[dict], gap: float, min_overlap: float, stats: Counter) -> None:
+    """A table is sometimes detected as two boxes (one nested in the other, or the top and the bottom
+    part). Merge overlapping or touching table boxes into one."""
+    tables = [b for b in blocks if b["keep"] and b["cls"] == "Table"]
+    changed = True
+    while changed:
+        changed = False
+        for i, a in enumerate(tables):
+            for b in tables[i + 1:]:
+                if not (a["keep"] and b["keep"]):
+                    continue
+                hg, vg = _gaps(a["bbox_pt"], b["bbox_pt"])
+                inter = max(-hg, 0) * max(-vg, 0)
+                smaller = min(X.box_area(a["bbox_pt"]), X.box_area(b["bbox_pt"]))
+                overlapping = smaller > 0 and inter / smaller >= min_overlap
+                touching = min(hg, vg) <= 0 and max(hg, vg) <= gap and X.frac_inside(
+                    a["bbox_pt"], [b["bbox_pt"][0], -1e9, b["bbox_pt"][2], 1e9]) >= 0.5
+                if overlapping or touching:
+                    a["bbox_pt"] = [round(v, 1) for v in X.union(a["bbox_pt"], b["bbox_pt"])]
+                    a["box_source"] = "merged"
+                    drop(b, "merged into another table box")
+                    stats["tables_merged"] += 1
+                    changed = True
+
+
+def split_embedded_captions(blocks: list[dict], words: list[tuple], stats: Counter,
+                            max_caption_chars: int = 800) -> None:
+    """Sometimes a caption is inside a bigger text box (the paragraph above a table plus the table's
+    caption). If a line in the middle or end of a Text block starts with 'Table N.' / 'Figure N.',
+    cut the block there: the tail becomes its own Caption block."""
+    for b in list(blocks):
+        if not (b["keep"] and b["cls"] == "Text" and b["text"]):
+            continue
+        lines = X.group_lines(X.words_in_box(words, b["bbox_pt"], C.TEXT_PAD_PT, C.TEXT_MIN_OVERLAP))
+        idx = next((i for i, ln in enumerate(lines) if i > 0 and LK.caption_label(ln["text"])), None)
+        if idx is None:
+            continue
+        body, tail = lines[:idx], lines[idx:]
+        caption_text = X.clean_pdf_text("\n".join(ln["text"] for ln in tail))
+        if len(caption_text) > max_caption_chars:  # too long to be a caption: probably body text
+            continue
+        union_of = lambda ls: [min(l["bbox"][0] for l in ls), min(l["bbox"][1] for l in ls),  # noqa: E731
+                               max(l["bbox"][2] for l in ls), max(l["bbox"][3] for l in ls)]
+        b["bbox_pt"] = [round(v, 1) for v in union_of(body)]
+        b["text"] = X.clean_pdf_text("\n".join(ln["text"] for ln in body))
+        cap = make_block(b["page"], "Caption", b["conf"], union_of(tail), source="split_from_text")
+        cap["text"], cap["source"] = caption_text, "pdf_text"
+        blocks.append(cap)
+        stats["caption_split_from_text"] += 1
+
+
+def recover_unassigned_captions(page_no: int, blocks: list[dict], words: list[tuple],
+                                stats: Counter, max_caption_chars: int = 800,
+                                min_inside: float = 0.6) -> None:
+    """Add Caption blocks for caption lines in the PDF text layer that no detected block covers.
+
+    A detector sometimes leaves a caption in the gap between a text block and the table it belongs
+    to. The line is still in the PDF's own text, so recover it here; attach_captions() then links it
+    to the nearest table or figure."""
+    lines = X.group_lines(words)
+    used = [False] * len(lines)
+
+    def covered(bbox: list[float]) -> bool:
+        return any(b["keep"] and X.frac_inside(bbox, b["bbox_pt"]) >= min_inside for b in blocks)
+
+    for i, line in enumerate(lines):
+        if used[i] or covered(line["bbox"]) or not LK.caption_label(line["text"]):
+            continue
+        group = [line]
+        used[i] = True
+        j = i + 1
+        while j < len(lines):
+            nxt = lines[j]
+            if used[j] or covered(nxt["bbox"]) or LK.caption_label(nxt["text"]):
+                break
+            gap = nxt["bbox"][1] - group[-1]["bbox"][3]
+            overlap = min(nxt["bbox"][2], group[-1]["bbox"][2]) - max(nxt["bbox"][0], group[-1]["bbox"][0])
+            narrow = min(nxt["bbox"][2] - nxt["bbox"][0], group[-1]["bbox"][2] - group[-1]["bbox"][0])
+            if not (-2 <= gap <= 6) or narrow <= 0 or overlap / narrow < 0.5:
+                break
+            group.append(nxt)
+            used[j] = True
+            if sum(len(x["text"]) for x in group) > max_caption_chars:
+                break
+            j += 1
+        text = X.clean_pdf_text(" ".join(x["text"] for x in group))
+        if len(text) > max_caption_chars:
+            continue
+        bbox = group[0]["bbox"]
+        for extra in group[1:]:
+            bbox = X.union(bbox, extra["bbox"])
+        cap = make_block(page_no, "Caption", 1.0, bbox, source="recovered_pdf_text")
+        cap["text"], cap["source"] = text, "pdf_text"
+        blocks.append(cap)
+        stats["caption_recovered_from_pdf"] += 1
+
+
 def handle_pictures(page, page_no: int, blocks: list[dict], repeated: set[int], stats: Counter) -> None:
     """Use the PDF's own image data to correct, add, and filter picture blocks."""
     rect = page.rect
@@ -257,6 +439,7 @@ def handle_pictures(page, page_no: int, blocks: list[dict], repeated: set[int], 
             drop(b, "small picture (logo/icon)")
         elif X.is_blank(page, b["bbox_pt"], C.BLANK_STD_THRESHOLD):
             drop(b, "blank image")
+    merge_nearby_pictures(blocks, C.MERGE_PICTURE_GAP_PT, stats)  # 4) panels of one figure -> one
 
 
 def process_page(page, page_no: int, model, device: str, out_dir: Path, use_vlm: bool,
@@ -271,10 +454,18 @@ def process_page(page, page_no: int, model, device: str, out_dir: Path, use_vlm:
             drop(b, f"{b['cls']}")
 
     handle_pictures(page, page_no, blocks, repeated or set(), stats)  # 2) pictures, using PDF data
+    merge_overlapping_tables(blocks, C.MERGE_TABLE_GAP_PT, C.MERGE_TABLE_OVERLAP, stats)  # one box per table
 
     for b in blocks:  # 3) read text of text-like blocks (whole words inside the box)
         if b["keep"] and b["cls"] in TEXT_CLASSES:
-            b["text"], b["source"] = X.read_region_text(words, b["bbox_pt"], C.TEXT_PAD_PT), "pdf_text"
+            b["text"], b["source"] = X.read_region_text(words, b["bbox_pt"], C.TEXT_PAD_PT, C.TEXT_MIN_OVERLAP), "pdf_text"
+
+    split_embedded_captions(blocks, words, stats)  # a caption inside a bigger text box
+    fix_captions(blocks, words, stats)  # captions labelled as headings/text, clipped "Figure" prefixes
+    if C.RECOVER_MISSED_CAPTIONS:
+        recover_unassigned_captions(page_no, blocks, words, stats)  # a caption no box covers
+    if C.DEDUPE_OVERLAPS:
+        dedupe_overlaps(blocks, C.DEDUPE_IOU, stats)
 
     kept = reading_order([b for b in blocks if b["keep"]], page.rect.width)  # 4) order
     blocks = kept + [b for b in blocks if not b["keep"]]
@@ -292,7 +483,7 @@ def process_page(page, page_no: int, model, device: str, out_dir: Path, use_vlm:
             if not md and use_vlm:
                 md, method = vlm_describe(crop, TABLE_PROMPT), "vlm"
             if not md:
-                md, method = X.read_region_text(words, b["bbox_pt"], C.TEXT_PAD_PT), "raw_text"
+                md, method = X.read_region_text(words, b["bbox_pt"], C.TEXT_PAD_PT, C.TEXT_MIN_OVERLAP), "raw_text"
             b["text"], b["source"] = md, method
         else:
             desc = vlm_describe(crop, FIGURE_PROMPT) if use_vlm else ""
@@ -328,7 +519,7 @@ def apply_document_rules(blocks: list[dict]) -> dict:
 
     section = ""
     for b in (x for x in seq if x["keep"]):
-        if b["cls"] in HEADING_CLASSES and b["text"]:
+        if b["cls"] in HEADING_CLASSES and b["text"] and not LK.caption_label(b["text"]):
             section = b["text"][:120]
         b["section"] = section
     return info
@@ -437,14 +628,18 @@ def parse_pdf(pdf_path: str, model, model_name: str, page_indices: list[int], ou
 
     info = apply_document_rules(blocks)
     chunks = build_chunks(blocks)
+    link_stats = LK.add_links(chunks)
+    bundle_list = BN.build_bundles(chunks)
     if C.SAVE_PAGE_VIEWS if save_views is None else save_views:
         save_page_views(pdf_path, blocks, page_indices, out_dir)
 
     meta = {"source": source_name or Path(pdf_path).name, "doc_id": pdf_hash(pdf_path), "layout_model": model_name,
-            "n_pages": n_pages, "pages_parsed": [i + 1 for i in page_indices], "vlm": use_vlm and C.VLM_MODEL}
+            "n_pages": n_pages, "pages_parsed": [i + 1 for i in page_indices], "vlm": use_vlm and C.VLM_MODEL,
+            "link_stats": link_stats}
     (out_dir / "blocks.json").write_text(json.dumps({**meta, "blocks": blocks}, indent=1, ensure_ascii=False))
     (out_dir / "chunks.json").write_text(json.dumps({**meta, "chunks": chunks}, indent=1, ensure_ascii=False))
-    return {"meta": meta, "blocks": blocks, "chunks": chunks, "stats": stats, "info": info}
+    return {"meta": meta, "blocks": blocks, "chunks": chunks, "stats": stats, "info": info,
+            "link_stats": link_stats, "bundles": bundle_list}
 
 
 def print_report(result: dict, out_dir: Path) -> None:
@@ -463,6 +658,11 @@ def print_report(result: dict, out_dir: Path) -> None:
     extra = {k: v for k, v in stats.items() if k.startswith("picture_")}
     if extra:
         print("Image handling:", dict(extra))
+    fixes = {k: v for k, v in stats.items() if k in ("caption_reclassified", "caption_prefix_recovered",
+                                                     "caption_split_from_text", "caption_recovered_from_pdf",
+                                                     "pictures_merged", "tables_merged", "overlaps_dropped")}
+    if fixes:
+        print("Repairs:", dict(fixes))
     if stats["empty_text"]:
         print(f"WARNING: {stats['empty_text']} text regions had no text. Scanned pages need OCR (not built yet).")
     sizes = [len(c["text"]) for c in chunks]
@@ -470,6 +670,15 @@ def print_report(result: dict, out_dir: Path) -> None:
     if sizes:
         print(f"Chunks: {len(chunks)} {dict(types)}   chars min/avg/max = "
               f"{min(sizes)}/{int(np.mean(sizes))}/{max(sizes)}")
+    ls = result["link_stats"]
+    print(f"Links: {ls['labeled']} labeled figures/tables, {ls['with_mentions']} mentioned in the text; "
+          f"{len(ls['dangling'])} labels mentioned but not found, {len(ls['unlabeled'])} without a label, "
+          f"{len(ls['orphan_captions'])} captions left as text.  (details: show_links.py)")
+    bl = result.get("bundles", [])
+    if bl:
+        linked = sum(1 for b in bl if b["mentions"] or b["before"] or b["after"])
+        print(f"Context bundles: {len(bl)} for figures/tables, {linked} with linking text.  "
+              f"(details: show_bundles.py)")
     print("\nFirst 3 chunks:")
     for c in chunks[:3]:
         print(f"  [{c['type']}] p.{c['page']} section={c['section'][:40]!r}\n      {c['text'][:150]!r}")

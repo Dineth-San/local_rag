@@ -43,6 +43,14 @@ def chunks_to_documents(data: dict, base_dir: Path) -> list[Document]:
             "chunk_index": i,
             "layout_model": data.get("layout_model", ""),
         }
+        if c.get("label"):  # figure/table label and the sentences that mention it
+            metadata["label"] = c["label"]
+            metadata["mentioned_by"] = c.get("mentioned_by", [])
+            metadata["n_mentions"] = c.get("n_mentions", 0)
+        if c.get("mentions"):  # labels this text chunk refers to
+            metadata["mentions"] = c["mentions"]
+        if c.get("context"):  # rendered bundle: caption + mentioning sentences + neighbors
+            metadata["context"] = c["context"]
         if c.get("image"):  # absolute path to the table/figure crop, used by the vision tool
             metadata["image_path"] = str((Path(base_dir) / c["image"]).resolve())
             metadata["caption"] = c.get("caption", "")

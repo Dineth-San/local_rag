@@ -30,7 +30,7 @@ Tool call: search_documents(query="Foo model created by")
 User (after discussing the Foo model): What year was it released?
 Tool call: search_documents(query="Foo model year released")
 
-Answer using ONLY the tool results, never outside knowledge. Cite sources as (source, page N). If the tool reports no results, tell the user you could not find it in the document. Never say the document discusses something unless the tool results show it."""
+Answer using ONLY the tool results, never outside knowledge. Cite sources as (source, page N). If the tool reports no results, tell the user you could not find it in the document. Never say the document discusses something unless the tool results show it. Some results include a 'Related context' block for a figure or table (its caption and the sentences that mention it); use it together with the result text."""
 
 SMALLTALK_PROMPT = (
     "You are a friendly assistant in a document Q&A app. Reply to the user's "

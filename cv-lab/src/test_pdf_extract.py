@@ -55,6 +55,23 @@ def main() -> None:
     para = X.read_region_text(words, [60, 148, 523, 182])
     ck("end-of-line hyphen repaired", "miscellaneous paragraph that continues here." in para, para)
 
+    # a box that starts inside the last letter of the first word (the "Ali Reza Sajun" case)
+    doc = pymupdf.open()
+    p = doc.new_page(width=595, height=842)
+    p.insert_text((40, 150), "Ali Reza Sajun and Imran Zualkernan", fontsize=11)
+    words = X.page_words(p)
+    ali = next(w for w in words if w[4] == "Ali")
+    width = ali[2] - ali[0]
+    inside_last_letter = [ali[2] - 0.30 * width, 140, 400, 160]   # 30% of "Ali" lies inside the box
+    got = X.read_region_text(words, inside_last_letter)
+    ck("a box that begins inside the last letter of the first word still returns the whole name",
+       got.startswith("Ali Reza Sajun"), got)
+    barely = [ali[2] + 1.5, 140, 400, 160]                        # the word ends just before the box
+    ck("a word that ends just before the box is not pulled in",
+       X.read_region_text(words, barely).startswith("Reza"), X.read_region_text(words, barely))
+    gutter = [300, 140, 523, 160]                                  # a box in the other column
+    ck("words in a neighbouring column are not pulled in", "Ali" not in X.read_region_text(words, gutter))
+
     # ------------------------------------------------------------ tables
     print("\n== Tables: cells filled from words ==")
     doc = pymupdf.open()

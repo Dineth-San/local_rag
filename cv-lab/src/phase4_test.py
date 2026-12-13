@@ -49,7 +49,7 @@ def build_pdf(path: str) -> dict[int, list[tuple[str, tuple]]]:
     p.insert_text((72, 172), "1. Introduction", fontsize=14)
     p.insert_text((72, 200), "This is a miscella-", fontsize=11)
     p.insert_text((72, 214), "neous paragraph that continues here.", fontsize=11)
-    p.insert_text((72, 250), "A second paragraph sits here.", fontsize=11)
+    p.insert_text((72, 250), "A second paragraph sits here. See Table 1 and Figure 1.", fontsize=11)
     p.insert_text((72, 308), "Table 1. Results of tests.", fontsize=10)
     cells = [["Model", "mAP", "Speed"], ["A", "0.5", "10"], ["B", "0.6", "20"]]
     for r in range(3):
@@ -66,7 +66,7 @@ def build_pdf(path: str) -> dict[int, list[tuple[str, tuple]]]:
         ("Page-header", (72, 38, 260, 52)), ("Picture", (480, 30, 530, 55)),
         ("Title", (72, 95, 300, 125)), ("Section-header", (72, 158, 200, 176)),
         ("Text", (72, 188, 523, 218)), ("Text", (72, 238, 523, 254)),
-        ("Caption", (72, 296, 300, 312)), ("Table", (72, 320, 402, 401)),
+        ("Section-header", (72, 296, 300, 312)), ("Table", (72, 320, 402, 401)),   # the detector calls the table caption a heading
         ("Picture", (72, 430, 400, 600)), ("Caption", (72, 606, 300, 622)),
         ("Table", (72, 650, 400, 720)), ("Page-footer", (280, 812, 310, 830)),
     ]
@@ -185,6 +185,21 @@ def main() -> None:
     ck("figure and table chunks carry their caption separately",
        figures[0]["caption"] == "Figure 1. Overview chart."
        and any(c["caption"] == "Table 1. Results of tests." for c in tables), str(figures))
+    labeled_table = next((c for c in tables if c["label"] == "Table 1"), None)
+    ck("a table caption labelled as a heading was repaired: it is attached, and not used as the section",
+       stats["caption_reclassified"] == 1 and all(c["section"] != "Table 1. Results of tests." for c in chunks)
+       and figures[0]["section"] == "1. Introduction", str([c["section"] for c in chunks]))
+    ck("the table is linked to the sentence that mentions it",
+       labeled_table is not None and labeled_table["n_mentions"] == 1
+       and "Table 1" in labeled_table["mentioned_by"][0]["sentence"], str(tables))
+    ck("the figure is linked to the sentence that mentions it",
+       figures[0]["label"] == "Figure 1" and figures[0]["n_mentions"] == 1
+       and figures[0]["mentioned_by"][0]["page"] == 1, str(figures[0]))
+    ck("the text chunk lists the labels it refers to",
+       any(c["type"] == "text" and c.get("mentions") == ["Table 1", "Figure 1"] for c in chunks), str([c.get("mentions") for c in chunks]))
+    ck("link diagnostics are in the result and in chunks.json (the structure-less table has no label)",
+       res["link_stats"]["labeled"] == 2 and len(res["link_stats"]["unlabeled"]) == 1
+       and json.loads((work / "off" / "chunks.json").read_text())["link_stats"]["labeled"] == 2, str(res["link_stats"]))
     ck("table and figure crops saved", all((work / "off" / c["image"]).exists() for c in tables + figures))
 
     page2 = [c for c in chunks if c["page"] == 2 and c["type"] == "text"]

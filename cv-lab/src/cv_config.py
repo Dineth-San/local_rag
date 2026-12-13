@@ -30,16 +30,25 @@ MIN_PICTURE_AREA_FRAC = 0.02                     # pictures smaller than 2% of t
 # Tables, figures and captions
 # ---------------------------------------------------------------------------
 CAPTION_MAX_GAP_PT = 70    # a caption within this many points of a table/figure is attached to it
+RECOVER_MISSED_CAPTIONS = True  # caption lines in the PDF that no detected block covers
 CROP_DPI = 200             # resolution of saved table/figure crops
 
 # ---------------------------------------------------------------------------
 # PDF-native handling (see pdf_extract.py)
 # ---------------------------------------------------------------------------
 TEXT_PAD_PT = 2.0          # words whose centre is within this many points of a box count as inside it
+TEXT_MIN_OVERLAP = 0.15    # a word counts as inside a text box if this share of its width overlaps the box
 ADD_MISSED_IMAGES = True   # add embedded images that the detector missed
 REPEAT_IMAGE_MIN_PAGES = 3 # an embedded image on at least this many pages is treated as decoration
 BLANK_STD_THRESHOLD = 2.5  # pictures flatter than this (almost one colour) are dropped
 SAVE_PAGE_VIEWS = True     # write annotated page images (use --no-views to skip)
+
+# Caption and figure repairs (layout_parser.py)
+MERGE_PICTURE_GAP_PT = 12  # pictures closer than this (e.g. panels of one figure) are merged into one
+DEDUPE_OVERLAPS = True     # drop near-duplicate text boxes (two classes on the same text)
+DEDUPE_IOU = 0.7           # boxes overlapping at least this much count as duplicates
+MERGE_TABLE_GAP_PT = 8     # table boxes closer than this (or overlapping) are merged into one table
+MERGE_TABLE_OVERLAP = 0.2  # ... when this share of the smaller box lies inside the other
 
 # ---------------------------------------------------------------------------
 # Optional local vision-language model (describes figures, reads tables PyMuPDF cannot)
