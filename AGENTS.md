@@ -1,0 +1,86 @@
+# AGENTS.md
+
+Two independent uv/Python projects side by side; there is no root project or root git repo.
+Each subdirectory has its own `.git`, `pyproject.toml`, `uv.lock`, and `.venv`.
+
+- `cv-lab/` — PDF layout parser (YOLO/DocLayNet + PyMuPDF), Python 3.12.
+- `local_rag/` — Streamlit RAG app (LangGraph + Qdrant + Ollama), Python 3.14.
+
+Run every command from the project's `src/` directory. Imports are flat (`import config`,
+`import agent`) and relative paths (`parsed/`, `models/`, `chat_memory.sqlite`) depend on that cwd.
+
+## local_rag (RAG app)
+
+Current environment quirks — verify before trusting docstrings:
+
+- `uv run ...` here fails: `uv_build` expects `local_rag/__init__.py`, but the code is flat `src/*.py`.
+  Use `uv run --no-project python ...` from `local_rag/src`, or `.venv/bin/python`.
+- `.venv/bin` console scripts (e.g. `streamlit`) have stale shebangs to
+  `/Users/dineth./Desktop/local_rag/...`; run `python -m <module>` instead of the script.
+- UI: `cd local_rag/src && uv run --no-project python -m streamlit run app.py`.
+  Needs Qdrant at `localhost:6333` (no compose file in repo) and Ollama models
+  `llama3.2` + `nomic-embed-text`; VLM is optional (`qwen2.5vl:3b`).
+- Qdrant runs in Docker (`docker ps`); the container must mount this repo's
+  `local_rag/qdrant_storage`. A container created from the old `~/Desktop/local_rag` path
+  silently mounts an empty database.
+- On a cold cache, importing `document_processor` downloads the FastEmbed BM25 model, and the
+  cross-encoder reranker downloads on first search (needs network).
+- Ingest pre-parsed chunks: `uv run --no-project python parsed_ingest.py <chunks.json> [--replace]`.
+- Describe figures: `uv run --no-project python figure_describe.py [--limit N] [--pause S]`.
+- `test_step5.py` is an integration test requiring Qdrant, Ollama, and a layout-ingested PDF.
+- `test_links_retrieval.py` is offline (no Qdrant/Ollama): `uv run --no-project python test_links_retrieval.py`.
+- The `local-rag = "local_rag:main"` console script is nonfunctional (no such module); the
+  Streamlit app is the real entrypoint.
+
+## cv-lab (layout parser)
+
+- Parse: `cd cv-lab/src && uv run python layout_parser.py <pdf> [--pages 1-5] [--model ...] [--vlm] [--no-views]`.
+  `uv run python` works here (`src/cv_lab/__init__.py` exists).
+- Tests are standalone scripts (no pytest/ruff config). Each prints PASS/FAIL and exits nonzero:
+  `uv run python test_pdf_extract.py`, `test_links.py`, `test_captions.py`, `test_bundles.py`,
+  `test_missed_caption.py`, `phase4_test.py`.
+  `test_phase_4.py` is an older duplicate with fewer checks; prefer `phase4_test.py`.
+- Inspect links and context bundles: `uv run python show_links.py parsed/<doc>/chunks.json` and
+  `uv run python show_bundles.py parsed/<doc>/chunks.json --limit 5`.
+- Several docstrings reference old filenames (`test_phase4.py`, `phase0_a_run_yolo.py`); trust the
+  actual files in `src/`.
+- Training: `phase2_data.py` → `phase2_train.py` → `phase2_eval.py`.
+  `datasets/doclaynet_subset/doclaynet_subset.yaml` has an absolute `path:`; update it if the
+  repo moves.
+
+## Cross-project contract
+
+- `local_rag/src/layout_ingest.py` shells out to cv-lab with `config.CV_LAB_DIR` and cv-lab's
+  `.venv/bin/python`, runs `layout_parser.py ... --out parsed --no-views`, and reads the final
+  `RESULT_JSON <chunks.json>` stdout line (it also parses `Parsing N pages` / `page N:` progress).
+- `CV_LAB_DIR` in `local_rag/src/config.py` points to `/Users/dineth./Desktop/intel_rag/cv-lab/src`.
+  If it is wrong, the app silently falls back to basic (non-layout) parsing.
+- Document ID is `sha256(file bytes)[:16]` in both projects; keep them identical or
+  dedupe/`--replace` breaks.
+- `chunks.json` fields read by `parsed_ingest.py`: top-level `doc_id`, `source`, `layout_model`,
+  `vlm`; per chunk `page`, `page_end`, `section`, `type` (text|table|figure), `text`, plus optional
+  `image`, `caption`, `label`, `mentioned_by`, `mentions`, `context`.
+- `context` is the rendered Phase C context bundle (`bundles.py`) on figure/table chunks: caption,
+  section, mentioning sentences, and neighboring text. `parsed_ingest.py` stores it as
+  `metadata.context`; `document_processor.find_linked_chunks` looks up figures/tables by label.
+
+## Data flow
+
+- cv-lab: YOLO regions → PDF text layer + PyMuPDF tables → drop headers/footers/references →
+  reading order + captions/sections → chunks in `parsed/<pdf>__<model>/{blocks,chunks}.json` + `crops/`.
+- local_rag basic path: `document_processor.py` semantic chunking + LLM summary into Qdrant hybrid
+  collection `documents` (dense `nomic-embed-text` 768 + BM25 sparse). Layout path: cv-lab parse →
+  `parsed_ingest.py`.
+- Chunk metadata: `type` = `chunk`|`summary`; `block_type` = text|table|figure; plus doc_id/source/page.
+  `tools.py` searches only `type=chunk`; overview uses `type=summary`.
+- Link-aware retrieval: text chunks with `metadata.mentions` pull linked figures/tables via
+  `document_processor.find_linked_chunks`; figure/table hits append `metadata.context`
+  (`link_context.py`). Knobs: `LINK_EXPANSION*` in `config.py`.
+- `agent.py` routes deterministically (smalltalk/overview/vision/agent) before tool calls; tool
+  docstrings in `tools.py` are prompts the 3B model sees.
+- Figure descriptions are cached in `figure_cache.sqlite`; chat memory in `chat_memory.sqlite`.
+
+## Generated / gitignored (do not commit)
+
+`cv-lab/src/parsed/`, `cv-lab/runs/`, `cv-lab/src/phase*_out/`, `cv-lab/src/datasets/`,
+`local_rag/qdrant_storage/`, `local_rag/src/*.sqlite*`.

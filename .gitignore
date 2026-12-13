@@ -1,0 +1,40 @@
+# OS / editors
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+.vscode/
+.idea/
+*.swp
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+build/
+dist/
+wheels/
+.tox/
+.pytest_cache/
+
+# Virtual environments / env files
+.venv/
+venv/
+env/
+.env
+
+# Generated data (cv-lab + local_rag)
+datasets/
+runs/
+*out/
+parsed/
+qdrant_storage/
+*.sqlite*
+*.db
+temp.pdf
+
+# Per-project PDFs/outputs (kept out of local_rag only; cv-lab PDFs are tracked)
+local_rag/**/*.pdf
+local_rag/**/output*
