@@ -27,7 +27,9 @@ from qdrant_client import models
 # Use words you can SEE in the figure (an axis label, a block name, a legend entry).
 # ---------------------------------------------------------------------------
 MY_FIGURE_QUESTIONS: list[tuple[str, list[str]]] = [
-    # ("What does Figure 1 show?", ["encoder", "decoder"]),
+    ("What does Figure 1 show?", ["transformer", "encoder", "decoder"]),
+    ("What does Figure 3 show?", ["timeline", "chronolog", "model"]),
+    ("What does Figure 8 show?", ["vit", "vision transformer", "architecture"]),
 ]
 
 # Text that must NOT appear in any indexed chunk (running headers, page numbers, ...).
@@ -143,6 +145,11 @@ def section_d() -> None:
         "How do vision transformers treat an image as a sequence of patches?": "agent",
         "I can't figure out the training setup": "agent",
         "What is in Table 4?": "agent",
+        "explain the theory behind this image": "explain",
+        "Why does the architecture in Figure 1 work?": "explain",
+        "/deep explain Figure 2": "explain",
+        "explain the image on page 2": "vision",
+        "explain self-attention": "agent",
     }
 
     def route(t: str) -> str:
@@ -150,6 +157,8 @@ def section_d() -> None:
             return "smalltalk"
         if agent._is_overview_request(t):
             return "overview"
+        if agent._is_explain_request(t):
+            return "explain"
         if agent._is_vision_request(t):
             return "vision"
         return "agent"

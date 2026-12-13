@@ -147,6 +147,10 @@ def render_message(msg: dict) -> None:
             if Path(image_path).exists():
                 st.image(image_path, caption="Figure the vision model looked at", width=480)
 
+        if msg.get("vision"):
+            with st.expander("What the vision model saw"):
+                st.write(msg["vision"])
+
         if msg.get("tool_calls") is not None:
             with st.expander("How I answered"):
                 if msg["tool_calls"]:
@@ -235,6 +239,9 @@ with st.sidebar:
 for message in st.session_state.messages:
     render_message(message)
 
+st.caption("Tip: ask “explain the theory behind Figure 1” for a grounded explanation, "
+           "or prefix with /look, /explain, or /deep.")
+
 prompt = st.chat_input("Ask about your documents", disabled=not docs)
 if prompt:
     user_msg = {"role": "user", "content": prompt}
@@ -251,6 +258,7 @@ if prompt:
             "sources": res["sources"],
             "tool_calls": res["tool_calls"],
             "images": res.get("images", []),
+            "vision": res.get("vision", ""),
         }
     except Exception as e:
         assistant_msg = {

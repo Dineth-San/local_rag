@@ -67,6 +67,24 @@ def main() -> None:
     ck("a figure result exposes its image to the UI",
        "[Image: /tmp/fig1.png]" in LC.format_result(fig_with_image))
 
+    print("\n== Paper grounding for a vision answer ==")
+    mentions = [
+        {"page": 2, "sentence": "Figure 1 shows the overall transformer architecture."},
+        {"page": 3, "sentence": "  The\nencoder and decoder are stacked.  "},
+        {"page": 4, "sentence": ""},
+    ]
+    ck("empty mentions produce no grounding", LC.paper_mentions([]) == "")
+    g = LC.paper_mentions(mentions, max_mentions=2)
+    ck("grounding is page-cited and whitespace-normalized",
+       g.splitlines()[0] == "(p. 2) Figure 1 shows the overall transformer architecture."
+       and g.splitlines()[1] == "(p. 3) The encoder and decoder are stacked.", g)
+    ck("max_mentions caps the number of sentences", len(g.splitlines()) == 2)
+    ck("long sentences are truncated",
+       LC.paper_mentions([{"page": 9, "sentence": "x" * 300}], max_mentions=1).endswith("..."))
+    ck("blank sentences are skipped",
+       LC.paper_mentions([{"page": 1, "sentence": "   "}, {"page": 2, "sentence": "ok"}])
+       == "(p. 2) ok")
+
     print("\n== Expansion ==")
     text1 = doc("As shown in Figure 1, the encoder ...", block_type="text",
                 mentions=["Figure 1"], page=2, chunk_index=1)

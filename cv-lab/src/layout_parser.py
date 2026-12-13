@@ -38,6 +38,25 @@ REF_RE = re.compile(
     r"^\W*(?:[0-9ivx]+[.)]?\s*)?(references|bibliography|reference list|literature cited|works cited)\W*$",
     re.IGNORECASE,
 )
+# Page 1 usually has a Title and an author/affiliation line that the detector labels as headings.
+# Only numbered headings (e.g. "1. Introduction") or a few named front-matter sections should
+# start a section there; otherwise the authors' names become every later chunk's section.
+SECTION_NUM_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*\.?|[IVX]+\.)\s+\S")
+FRONT_MATTER_SECTIONS = {
+    "abstract", "introduction", "background", "related work", "method", "methods",
+    "methodology", "results", "discussion", "conclusion", "conclusions", "references",
+}
+
+
+def starts_section(block: dict) -> bool:
+    """A heading opens a section. On page 1, skip title/author lines unless they are numbered."""
+    if block.get("page", 0) != 1:
+        return True
+    text = " ".join((block.get("text") or "").split())
+    if SECTION_NUM_RE.match(text):
+        return True
+    return text.lower().rstrip(":") in FRONT_MATTER_SECTIONS
+
 
 FIGURE_PROMPT = (
     "Describe this figure from a document in 2-4 sentences. Say what kind of figure it is "
@@ -519,7 +538,8 @@ def apply_document_rules(blocks: list[dict]) -> dict:
 
     section = ""
     for b in (x for x in seq if x["keep"]):
-        if b["cls"] in HEADING_CLASSES and b["text"] and not LK.caption_label(b["text"]):
+        if (b["cls"] in HEADING_CLASSES and b["text"] and not LK.caption_label(b["text"])
+                and starts_section(b)):
             section = b["text"][:120]
         b["section"] = section
     return info

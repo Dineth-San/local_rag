@@ -75,6 +75,10 @@ def list_figures(doc_ids: Optional[Sequence[str]] = None) -> list[dict]:
             "source": m.get("source", ""),
             "image_path": m["image_path"],
             "described": bool(m.get("described")),
+            # Phase C: the paper's own words about this figure, carried in the bundle.
+            "label": m.get("label", ""),
+            "context": m.get("context", ""),
+            "mentions": m.get("mentioned_by") or [],
         })
     return figures
 
@@ -87,24 +91,63 @@ def has_figures(doc_ids: Optional[Sequence[str]] = None) -> bool:
         return False
 
 
-def pick_figure(question: str, figures: list[dict], score_fn=None) -> dict:
+_CURRENT_FIGURE: Optional[dict] = None
+
+
+def remember_figure(fig: Optional[dict]) -> None:
+    """Remember the figure the user last looked at (module-global: single-user local app)."""
+    global _CURRENT_FIGURE
+    _CURRENT_FIGURE = dict(fig) if fig else None
+
+
+def current_figure() -> Optional[dict]:
+    return _CURRENT_FIGURE
+
+
+def clear_current_figure() -> None:
+    global _CURRENT_FIGURE
+    _CURRENT_FIGURE = None
+
+
+def _same_figure(a: dict, b: dict) -> bool:
+    if not a or not b:
+        return False
+    if a.get("image_path") and b.get("image_path"):
+        return a["image_path"] == b["image_path"]
+    return (a.get("source"), a.get("page"), a.get("text")) == (
+        b.get("source"), b.get("page"), b.get("text")
+    )
+
+
+def pick_figure(question: str, figures: list[dict], score_fn=None, hint=None) -> dict:
     """Choose the figure the question is about.
 
     1. "page 12" / "second page" in the question -> only figures on that page (if there are any)
     2. "Figure 3" in the question -> the figure whose caption/text says Figure 3
-    3. otherwise -> the figure whose caption + description best matches (cross-encoder score)
+    3. a follow-up with no figure/page reference -> the figure from the previous turn (hint)
+    4. otherwise -> the figure whose caption + description best matches (cross-encoder score)
     """
     pages = pages_mentioned(question)
     on_page = [f for f in figures if f["page"] in pages]
     pool = on_page or figures
+    labels = FIG_LABEL_RE.findall(question)
 
-    for n in FIG_LABEL_RE.findall(question):
+    for n in labels:
         for f in pool:
             if re.search(rf"\bfig(?:ure)?s?\.?\s*{n}\b", f["text"], re.IGNORECASE):
                 return f
 
     if len(pool) == 1:
         return pool[0]
+
+    # Remembering the current figure makes follow-ups ("explain the theory", "and the y-axis?")
+    # work without repeating the figure number. Only when the question gives no other pointer.
+    hint = current_figure() if hint is None else hint
+    if hint and not pages and not labels:
+        for f in pool:
+            if _same_figure(f, hint):
+                return f
+
     if score_fn is None:
         from tools import _get_reranker
 
@@ -171,6 +214,7 @@ def ask_about_figure(question: str, doc_ids: Optional[Sequence[str]] = None) -> 
 
     if not answer:
         return {"ok": False, "message": "The vision model returned no answer."}
+    remember_figure(fig)
     return {
         "ok": True,
         "answer": answer,
@@ -179,4 +223,8 @@ def ask_about_figure(question: str, doc_ids: Optional[Sequence[str]] = None) -> 
         "source": fig["source"],
         "caption": fig["caption"],
         "image_path": str(path),
+        # Phase C: ground the answer in the document, not just the pixels.
+        "label": fig.get("label", ""),
+        "context": fig.get("context", ""),
+        "mentions": fig.get("mentions") or [],
     }

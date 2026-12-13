@@ -72,6 +72,17 @@ def ask(image_bytes: bytes, prompt: str, max_tokens: Optional[int] = None) -> st
         return resp.message.content.strip()
 
 
+def unload_vlm() -> None:
+    """Ask Ollama to unload the vision model so a larger text model can fit (16 GB machines)."""
+    import ollama
+
+    try:
+        # A zero keep-alive unloads the model; the prompt is ignored.
+        ollama.Client(timeout=10).generate(model=config.VLM_MODEL, prompt="", keep_alive=0)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Cache (by image content, model, and prompt)
 # ---------------------------------------------------------------------------

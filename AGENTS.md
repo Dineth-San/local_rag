@@ -29,6 +29,10 @@ Current environment quirks — verify before trusting docstrings:
 - Describe figures: `uv run --no-project python figure_describe.py [--limit N] [--pause S]`.
 - `test_step5.py` is an integration test requiring Qdrant, Ollama, and a layout-ingested PDF.
 - `test_links_retrieval.py` is offline (no Qdrant/Ollama): `uv run --no-project python test_links_retrieval.py`.
+- `test_links_live.py` is live (Qdrant + Ollama embeddings, no LLM): `uv run --no-project python test_links_live.py`.
+- `test_explain_offline.py` is offline (injected vision/retrieval/LLM): `uv run --no-project python test_explain_offline.py`.
+- `eval_phase_e.py` is the Phase E evaluation (Qdrant + Ollama; 10 questions x 3 models,
+  writes `phase_e_out/report.md`): `uv run --no-project python eval_phase_e.py [--models a,b]`.
 - The `local-rag = "local_rag:main"` console script is nonfunctional (no such module); the
   Streamlit app is the real entrypoint.
 
@@ -68,6 +72,8 @@ Current environment quirks — verify before trusting docstrings:
 
 - cv-lab: YOLO regions → PDF text layer + PyMuPDF tables → drop headers/footers/references →
   reading order + captions/sections → chunks in `parsed/<pdf>__<model>/{blocks,chunks}.json` + `crops/`.
+  On page 1 only numbered/named headings open a section (`layout_parser.starts_section`), so the
+  title and author line do not become every later chunk's section.
 - local_rag basic path: `document_processor.py` semantic chunking + LLM summary into Qdrant hybrid
   collection `documents` (dense `nomic-embed-text` 768 + BM25 sparse). Layout path: cv-lab parse →
   `parsed_ingest.py`.
@@ -76,11 +82,23 @@ Current environment quirks — verify before trusting docstrings:
 - Link-aware retrieval: text chunks with `metadata.mentions` pull linked figures/tables via
   `document_processor.find_linked_chunks`; figure/table hits append `metadata.context`
   (`link_context.py`). Knobs: `LINK_EXPANSION*` in `config.py`.
-- `agent.py` routes deterministically (smalltalk/overview/vision/agent) before tool calls; tool
-  docstrings in `tools.py` are prompts the 3B model sees.
+- Vision route grounds answers: `vision.list_figures`/`ask_about_figure` expose the figure's
+  `context` bundle and `mentioned_by`; `agent.py` appends `link_context.paper_mentions(...)`
+  (page-cited paper sentences) to the answer so a figure question pulls in the paper's words.
+- Explain route (Phase D): `explain.py` combines the capped/cached vision description with the
+  figure's bundle and a `tools.retrieve` search, then asks a text model (`EXPLAIN_MODEL`, default
+  `LLM_MODEL`) for three labeled parts (shown / paper says with page cites / background marked as
+  outside the document). Triggered by theory/why/how-it-works wording about a figure, or the
+  `/explain` and `/deep` prefixes (`DEEP_EXPLAIN_MODEL` unloads the VLM first). `agent.summarize_turn`
+  returns `vision` so the app shows a "What the vision model saw" expander.
+- Installed Ollama models and current defaults: `llama3.2` (agent), `qwen3.5:4b`
+  (`EXPLAIN_MODEL`), `qwen2.5-coder:7b` (`DEEP_EXPLAIN_MODEL`), `qwen2.5vl:3b` (vision).
+  `qwen3.5` is a thinking model; `explain._make_llm` passes `reasoning=False` or its content is empty.
+- `agent.py` routes deterministically (smalltalk/overview/explain/vision/agent) before tool calls;
+  tool docstrings in `tools.py` are prompts the 3B model sees.
 - Figure descriptions are cached in `figure_cache.sqlite`; chat memory in `chat_memory.sqlite`.
 
 ## Generated / gitignored (do not commit)
 
 `cv-lab/src/parsed/`, `cv-lab/runs/`, `cv-lab/src/phase*_out/`, `cv-lab/src/datasets/`,
-`local_rag/qdrant_storage/`, `local_rag/src/*.sqlite*`.
+`local_rag/qdrant_storage/`, `local_rag/src/*.sqlite*`, `local_rag/src/phase_e_out/`.

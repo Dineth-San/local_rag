@@ -16,6 +16,8 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 import config
+import explain
+import link_context as LC
 import tools as _tools
 import vision
 from tools import TOOLS, get_document_overview
@@ -45,6 +47,7 @@ _FORCE_ANSWER = (
 )
 _SOURCE_RE = re.compile(r"\[Source: (.+?), page (\d+)\]")
 _IMAGE_RE = re.compile(r"\[Image: (.+?)\]")
+_VISION_RE = re.compile(r"\[Vision\]\s*(.*?)\s*\[/Vision\]", re.DOTALL)
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +113,38 @@ def _is_vision_request(text: str) -> bool:
 
 def _strip_vision_prefix(text: str) -> str:
     return _FORCE_VISION_RE.sub("", text, count=1).strip()
+
+
+_FORCE_EXPLAIN_RE = re.compile(r"^\s*/(?:explain|deep)\b\s*", re.IGNORECASE)
+_DEEP_RE = re.compile(r"^\s*/deep\b\s*", re.IGNORECASE)
+_EXPLAIN_WORDS = re.compile(
+    r"\b(?:theory|why|intuition|background|concept(?:s|ual)?|principles?|purpose|"
+    r"how\s+(?:does|do|is|are|did)\b.{0,60}\bwork|what\s+is\s+the\s+idea)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_explain_request(text: str) -> bool:
+    """Phase D: 'explain the theory / why / how it works' about a figure.
+
+    A plain "explain the image on page 2" stays with the vision route; this route needs a
+    reasoning word (theory, why, background, how ... work, concept, ...).
+    """
+    t = text.lower()
+    if _FORCE_EXPLAIN_RE.match(t):
+        return True
+    if not _EXPLAIN_WORDS.search(t):
+        return False
+    return bool(
+        re.search(_STRONG_VISION, t)
+        or re.search(_DEMONSTRATIVE, t)
+        or re.search(_WEAK_REF, t)
+        or vision.pages_mentioned(t)
+    )
+
+
+def _strip_explain_prefix(text: str) -> str:
+    return _FORCE_EXPLAIN_RE.sub("", text, count=1).strip()
 
 
 def _is_small_talk(text: str) -> bool:
@@ -183,6 +218,10 @@ def build_agent(checkpointer=None):
             return "smalltalk"
         if _is_overview_request(text):
             return "overview"
+        if _is_explain_request(text):
+            # Phase D. Only if there is a figure to explain (or explicitly forced).
+            if _FORCE_EXPLAIN_RE.match(text) or vision.has_figures(_tools._active_doc_ids):
+                return "explain"
         if _is_vision_request(text):
             # Only take the vision route if there is a figure to look at (or the user forced it
             # with /look); otherwise a text question that merely mentions "image" would be lost.
@@ -232,17 +271,64 @@ def build_agent(checkpointer=None):
             }
         if res["ok"]:
             tool_text = (f"[Source: {res['source']}, page {res['page']}]\n"
-                         f"[Image: {res['image_path']}]\n{res['answer']}")
+                         f"[Image: {res['image_path']}]\n\n"
+                         f"[Vision]\n{res['answer']}\n[/Vision]")
+            if res.get("context"):
+                tool_text += f"\n\nRelated context:\n{res['context']}"
             note = f"Looked at the figure on page {res['page']}"
             if res["caption"]:
                 note += f": {res['caption'][:120]}"
             final = f"{res['answer']}\n\n*{note}*"
+            # Phase C: also pull in the paper's own discussion of this figure, with page cites.
+            grounding = LC.paper_mentions(res.get("mentions"))
+            if grounding:
+                final += "\n\n*From the paper:*\n" + grounding
         else:
             tool_text = final = res["message"]
         return {
             "messages": [
                 call,
                 ToolMessage(content=tool_text, tool_call_id=call_id, name="inspect_figure"),
+                AIMessage(content=final),
+            ]
+        }
+
+    def explain_node(state: MessagesState):
+        # Phase D: read the figure, gather the paper's words, and reason over both.
+        raw = str(state["messages"][-1].content)
+        deep = bool(_DEEP_RE.match(raw))
+        question = _strip_explain_prefix(raw) or "Explain this figure."
+        call_id = f"explain-{uuid.uuid4().hex[:8]}"
+        call = AIMessage(
+            content="",
+            tool_calls=[{"name": "explain_figure",
+                         "args": {"question": question, "deep": deep}, "id": call_id}],
+        )
+        try:
+            res = explain.explain_figure(question, _tools._active_doc_ids, deep=deep)
+        except Exception as e:  # noqa: BLE001 - report, don't crash the turn
+            res = {
+                "ok": False,
+                "message": f"The explainer could not answer ({type(e).__name__}: {e}). "
+                           f"Check that Ollama is running.",
+            }
+        if res["ok"]:
+            tool_text = (f"[Source: {res['source']}, page {res['page']}]\n"
+                         f"[Image: {res['image_path']}]\n\n"
+                         f"[Vision]\n{res['visible']}\n[/Vision]")
+            if res.get("context"):
+                tool_text += f"\n\nRelated context:\n{res['context']}"
+            note = (f"Explained the figure on page {res['page']} with "
+                    f"{res.get('model') or config.LLM_MODEL}")
+            if res.get("note"):
+                note += f" ({res['note']})"
+            final = f"{res['answer']}\n\n*{note}*"
+        else:
+            tool_text = final = res["message"]
+        return {
+            "messages": [
+                call,
+                ToolMessage(content=tool_text, tool_call_id=call_id, name="explain_figure"),
                 AIMessage(content=final),
             ]
         }
@@ -264,16 +350,19 @@ def build_agent(checkpointer=None):
     builder.add_node("smalltalk", smalltalk)
     builder.add_node("overview", overview)
     builder.add_node("vision", vision_node)
+    builder.add_node("explain", explain_node)
     builder.add_node("agent", call_model)
     builder.add_node("tools", ToolNode(TOOLS))
 
     builder.add_conditional_edges(
         START, route,
-        {"smalltalk": "smalltalk", "overview": "overview", "vision": "vision", "agent": "agent"},
+        {"smalltalk": "smalltalk", "overview": "overview", "vision": "vision",
+         "explain": "explain", "agent": "agent"},
     )
     builder.add_edge("smalltalk", END)
     builder.add_edge("overview", END)
     builder.add_edge("vision", END)
+    builder.add_edge("explain", END)
     builder.add_conditional_edges("agent", tools_condition)  # -> "tools" or END
     builder.add_edge("tools", "agent")
     return builder.compile(checkpointer=checkpointer)
@@ -302,25 +391,36 @@ def summarize_turn(messages) -> dict:
     tool_calls: list[dict] = []
     sources: list[tuple[str, int]] = []
     images: list[str] = []
+    vision_text = ""
     for m in turn:
         if isinstance(m, AIMessage) and m.tool_calls:
             tool_calls += [{"name": c["name"], "args": c["args"]} for c in m.tool_calls]
         elif isinstance(m, ToolMessage):
-            for src, page in _SOURCE_RE.findall(str(m.content)):
+            content = str(m.content)
+            for src, page in _SOURCE_RE.findall(content):
                 if (src, int(page)) not in sources:
                     sources.append((src, int(page)))
-            for path in _IMAGE_RE.findall(str(m.content)):
+            for path in _IMAGE_RE.findall(content):
                 if path not in images:
                     images.append(path)
+            vm = _VISION_RE.search(content)
+            if vm and not vision_text:
+                vision_text = vm.group(1).strip()
 
     answer = ""
     if turn and isinstance(turn[-1], AIMessage):
         answer = str(turn[-1].content).strip()
-    return {"answer": answer, "tool_calls": tool_calls, "sources": sources, "images": images}
+    return {
+        "answer": answer,
+        "tool_calls": tool_calls,
+        "sources": sources,
+        "images": images,
+        "vision": vision_text,
+    }
 
 
 def ask(question: str, thread_id: str) -> dict:
-    """Run one user turn. Returns {'answer', 'tool_calls', 'sources'}."""
+    """Run one user turn. Returns {'answer', 'tool_calls', 'sources', 'images', 'vision'}."""
     result = get_agent().invoke(
         {"messages": [HumanMessage(content=question)]},
         {"configurable": {"thread_id": thread_id}},

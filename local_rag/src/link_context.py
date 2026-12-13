@@ -32,6 +32,25 @@ def labels_from(doc: Document) -> list[str]:
     return labels
 
 
+def paper_mentions(
+    mentions: Optional[Sequence[dict]], max_mentions: int = 2, max_chars: int = 220
+) -> str:
+    """The document's own sentences about a figure/table, page-cited and capped.
+
+    `mentions` is a chunk's metadata['mentioned_by'] list ({'page', 'sentence', ...}).
+    Used to ground a vision answer in what the paper says, not just the pixels.
+    """
+    lines: list[str] = []
+    for m in list(mentions or [])[:max(0, max_mentions)]:
+        sentence = " ".join(str((m or {}).get("sentence", "")).split())
+        if not sentence:
+            continue
+        if len(sentence) > max_chars:
+            sentence = sentence[:max_chars].rsplit(" ", 1)[0].rstrip() + "..."
+        lines.append(f"(p. {(m or {}).get('page', '?')}) {sentence}")
+    return "\n".join(lines)
+
+
 def expand_results(
     ranked: list[tuple[Document, float]],
     fetch_linked: FetchLinked,

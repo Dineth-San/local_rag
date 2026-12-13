@@ -5,6 +5,11 @@ QDRANT_URL = "http://localhost:6333"
 COLLECTION_NAME = "documents"
 
 # Models
+# Models installed locally (`ollama list`):
+#   llama3.2 (3B)            fast agent / tool-calling
+#   qwen3.5:4b (4B)          reasoning; needs reasoning=False (handled in explain.py)
+#   qwen2.5-coder:7b (7B)    larger text model; qwen2.5-coder-32k is the 32k-context build
+#   qwen2.5vl:3b (3B)        vision
 EMBED_MODEL = "nomic-embed-text"
 EMBED_DIM = 768  # nomic-embed-text output size
 LLM_MODEL = "llama3.2"
@@ -43,6 +48,13 @@ MAX_TOOL_CALLS = 3
 HISTORY_TURNS = 6
 AGENT_TEMPERATURE = 0
 MEMORY_DB_PATH = "chat_memory.sqlite"
+
+# Explain the theory behind a figure (Phase D)
+EXPLAIN_MODEL = "qwen3.5:4b"            # empty = use LLM_MODEL
+DEEP_EXPLAIN_MODEL = "qwen2.5-coder:7b"  # used by /deep; empty = /deep falls back to EXPLAIN_MODEL
+EXPLAIN_NUM_CTX = 8192
+EXPLAIN_CONTEXT_MAX_CHARS = 6000  # paper-side context handed to the reasoning model
+EXPLAIN_MAX_HITS = 5              # retrieval results added to the figure's bundle
 
 # Vision (Phase 5)
 USE_LAYOUT_PIPELINE = True
