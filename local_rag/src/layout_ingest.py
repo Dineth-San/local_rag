@@ -9,6 +9,7 @@ The return value has the same shape as document_processor.ingest_pdf:
 """
 
 import re
+import shutil
 import subprocess
 from collections import deque
 from pathlib import Path
@@ -82,8 +83,24 @@ def parse_with_layout(pdf_path: str, display_name: str, progress: ProgressFn = N
     return result
 
 
+def persist_source_pdf(pdf_path: str, chunks_json: Path) -> Optional[Path]:
+    """Keep a copy of the uploaded PDF beside the parsed output.
+
+    Uploads arrive as temp files that are deleted after ingest; the copy lets the
+    walkthrough render empty/near-empty pages on demand (Phase 2).
+    """
+    try:
+        dest = chunks_json.parent / "source.pdf"
+        if not dest.exists():
+            shutil.copyfile(pdf_path, dest)
+        return dest
+    except OSError:
+        return None
+
+
 def ingest_pdf_layout(pdf_path: str, filename: str, progress: ProgressFn = None) -> dict:
     chunks_json = parse_with_layout(pdf_path, filename, progress)
+    persist_source_pdf(pdf_path, chunks_json)
     if progress:
         progress("Embedding and storing", 1.0)
     result = parsed_ingest.ingest_parsed(str(chunks_json), replace=True)

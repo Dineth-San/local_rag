@@ -240,7 +240,8 @@ for message in st.session_state.messages:
     render_message(message)
 
 st.caption("Tip: ask “explain the theory behind Figure 1” for a grounded explanation, "
-           "or prefix with /look, /explain, or /deep.")
+           "prefix with /look, /explain, or /deep, or ask “walk me through pages 1-5” "
+           "(or “/pages 1 5”) for a page-by-page walkthrough.")
 
 prompt = st.chat_input("Ask about your documents", disabled=not docs)
 if prompt:

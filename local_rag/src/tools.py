@@ -142,10 +142,10 @@ def read_pages_text(
     """Render the 1-indexed inclusive page range [start, end] page by page.
 
     Text chunks become truncated prose; figure/table chunks add their label,
-    image path, and caption. Figure images are described with the cached VLM
-    only when describe_figures is set (i.e. the user triggered a walkthrough).
-    Every block carries a [Source: ..., page N] marker so the answer can cite
-    pages. The range is clamped to WALKTHROUGH_MAX_PAGES.
+    image path, and caption. When describe_figures is set (the user triggered a
+    walkthrough), figure crops and empty/near-empty pages are described with the
+    cached VLM. Every page in the range gets a heading; empty pages get a marker
+    instead of being silently skipped. The range is clamped to WALKTHROUGH_MAX_PAGES.
     """
     try:
         start, end = int(start), int(end)
@@ -163,25 +163,78 @@ def read_pages_text(
     sources = {d["doc_id"]: d.get("source", "document") for d in dp.list_documents()}
     parts = [f"Pages {start}-{end}:"]
     figures = 0
+    page_descriptions = config.WALKTHROUGH_MAX_PAGE_DESCRIPTIONS
+
+    def whole_page_fallback(doc_id: str, source: str, pg: int, empty: bool) -> list[str]:
+        nonlocal page_descriptions
+        if not describe_figures or page_descriptions <= 0:
+            return ["(no extracted text on this page)"] if empty else []
+        try:
+            import page_render as PR
+
+            pdf = PR.find_source_pdf(doc_id, source)
+            image = PR.render_page(pdf, pg, doc_id) if pdf else None
+        except Exception:  # noqa: BLE001 - rendering is best-effort
+            image = None
+        if not image:
+            return [
+                "(no extracted text on this page; no source PDF available to read it)"
+                if empty
+                else "(only a little text was extracted; no source PDF available to read the rest)"
+            ]
+        try:
+            from figure_describe import describe_image
+
+            desc = " ".join(describe_image(image).split())
+        except Exception:  # noqa: BLE001 - VLM is optional; keep the walkthrough
+            desc = ""
+        page_descriptions -= 1
+        if not desc:
+            return [
+                "(no extracted text on this page; the vision model returned nothing)"
+                if empty
+                else "(only a little text was extracted; the vision model returned nothing)"
+            ]
+        return [
+            f"[Image: {image}]",
+            f"Vision description: {desc[:400]}",
+            f"[Source: {source}, page {pg}]",
+        ]
+
     for doc_id in ids:
+        source = sources.get(doc_id, "document")
+        if len(ids) > 1:
+            parts.append(f"\n== {source} ==")
         chunks = dp.chunks_in_pages(doc_id, start, end)
-        by_page: dict[int, list[Document]] = {}
+        # Group by the page we display. A chunk that starts before the range but
+        # overlaps it is shown under `start` and labelled as continued.
+        by_page: dict[int, list[tuple[Document, bool]]] = {}
         for c in chunks:
             try:
-                pg = int(c.metadata.get("page", 0))
+                raw_pg = int(c.metadata.get("page", 0))
             except (TypeError, ValueError):
-                pg = 0
-            by_page.setdefault(pg, []).append(c)
+                raw_pg = 0
+            pg = max(raw_pg, start)
+            by_page.setdefault(pg, []).append((c, raw_pg < start))
 
-        for pg in sorted(by_page):
+        for pg in range(start, end + 1):
             parts.append(f"\n### Page {pg}")
-            for c in by_page[pg]:
+            entries = by_page.get(pg)
+            if not entries:
+                parts.extend(whole_page_fallback(doc_id, source, pg, True))
+                continue
+            text_chars = 0
+            has_figure = False
+            for c, continued in entries:
                 meta = c.metadata or {}
                 block = meta.get("block_type", "text")
                 text = " ".join(c.page_content.split())[: config.WALKTHROUGH_CHUNK_CHARS]
+                if continued:
+                    parts.append(f"(continued from page {meta.get('page')})")
                 if block in ("figure", "table"):
                     if figures >= config.WALKTHROUGH_MAX_FIGURES:
                         continue
+                    has_figure = True
                     figures += 1
                     label = meta.get("label") or block.capitalize()
                     parts.append(f"[{label}] {text}")
@@ -201,8 +254,13 @@ def read_pages_text(
                         except Exception:  # noqa: BLE001 - VLM is optional; keep the walkthrough
                             pass
                 else:
+                    text_chars += len(text)
                     parts.append(text)
-                parts.append(f"[Source: {meta.get('source', sources.get(doc_id, 'document'))}, page {pg}]")
+                parts.append(f"[Source: {meta.get('source', source)}, page {pg}]")
+            # A page with almost no text and no detected figure is likely an
+            # image-only slide: let the VLM read the whole page.
+            if not has_figure and text_chars < config.WALKTHROUGH_PAGE_MIN_CHARS:
+                parts.extend(whole_page_fallback(doc_id, source, pg, False))
 
     if len(parts) == 1:
         return f"No extracted content on pages {start}-{end}."

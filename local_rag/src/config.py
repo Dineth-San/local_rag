@@ -58,9 +58,9 @@ EXPLAIN_MAX_HITS = 5              # retrieval results added to the figure's bund
 
 # Vision (Phase 5)
 USE_LAYOUT_PIPELINE = True
-CV_LAB_DIR = "/Users/dineth./Desktop/intol_rag/cv-lab/src"   
-CV_PYTHON = ""                  
-LAYOUT_MODEL_OVERRIDE = ""      
+CV_LAB_DIR = "/Users/dineth./Desktop/intel_rag/cv-lab/src"   # run `pwd` in cv-lab to check
+CV_PYTHON = ""                  # empty = auto-find cv-lab's .venv
+LAYOUT_MODEL_OVERRIDE = ""      # empty = use LAYOUT_MODEL from cv_config.
 
 LAYOUT_PARSE_VLM = False
 VLM_MODEL = "qwen2.5vl:3b"
@@ -77,3 +77,9 @@ WALKTHROUGH_MAX_FIGURES = 5      # max figure/table entries surfaced per request
 WALKTHROUGH_CHUNK_CHARS = 600    # truncate each chunk's prose in the walkthrough
 WALKTHROUGH_MAX_CHUNKS = 40      # hard cap on chunks pulled for a page range
 PAGE_WALKTHROUGH_MODEL = "llama3.2"  # model used to synthesize the page-by-page answer
+
+# Whole-page VLM fallback (Phase 2): image-only / near-empty slides
+WALKTHROUGH_PAGE_MIN_CHARS = 80         # below this much text a page needs the VLM
+WALKTHROUGH_MAX_PAGE_DESCRIPTIONS = 3   # cap whole-page VLM calls per request
+WALKTHROUGH_PAGE_ZOOM = 2.0             # PDF render zoom for whole-page images
+WALKTHROUGH_PAGE_IMG_DIR = "walkthrough_pages"  # cache dir under local_rag/src
