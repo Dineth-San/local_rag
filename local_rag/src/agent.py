@@ -100,6 +100,47 @@ _LOCATED = (rf"{_WEAK}\b.{{0,40}}\b(?:in|on|from|of)\s+(?:the\s+)?"
 _FORCE_VISION_RE = re.compile(r"^\s*/(?:look|figure|fig)\b\s*", re.IGNORECASE)
 
 
+_FORCE_PAGES_RE = re.compile(r"^\s*/pages\b\s*(.*)$", re.IGNORECASE)
+_PAGE_RANGE_RE = re.compile(
+    r"\bpages?\s+(\d+)\s*(?:-|–|—|to|through|thru)\s*(\d+)\b", re.IGNORECASE
+)
+_READ_PAGES_SINGLE_RE = re.compile(
+    r"\b(?:read|walk(?:\s+me)?\s+through|go\s+through|summari[sz]e|show|describe|"
+    r"explain|tell\s+me\s+about)\s+(?:the\s+)?pages?\s+(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_page_range(text: str):
+    """Return (start, end) 1-indexed inclusive when the text asks for page(s)."""
+    m = _FORCE_PAGES_RE.match(text)
+    if m:
+        nums = re.findall(r"\d+", m.group(1))
+        if len(nums) >= 2:
+            a, b = int(nums[0]), int(nums[1])
+            return (min(a, b), max(a, b))
+        if len(nums) == 1:
+            return (int(nums[0]), int(nums[0]))
+        return None
+    m = _PAGE_RANGE_RE.search(text)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        return (min(a, b), max(a, b))
+    m = _READ_PAGES_SINGLE_RE.search(text)
+    if m:
+        return (int(m.group(1)), int(m.group(1)))
+    return None
+
+
+def _is_page_range_request(text: str) -> bool:
+    """Phase 1: true when the text names a page or page range to walk through.
+
+    Handles 'pages 1-5', 'pages 1 to 5', 'read page 3', and the explicit
+    '/pages 10 12' or '/pages 10-12' override.
+    """
+    return _parse_page_range(text) is not None
+
+
 def _is_vision_request(text: str) -> bool:
     t = text.lower()
     if _FORCE_VISION_RE.match(t):
@@ -222,6 +263,9 @@ def build_agent(checkpointer=None):
             # Phase D. Only if there is a figure to explain (or explicitly forced).
             if _FORCE_EXPLAIN_RE.match(text) or vision.has_figures(_tools._active_doc_ids):
                 return "explain"
+        # Phase 1: page range requests take priority before vision/explain
+        if _is_page_range_request(text):
+            return "walkthrough"
         if _is_vision_request(text):
             # Only take the vision route if there is a figure to look at (or the user forced it
             # with /look); otherwise a text question that merely mentions "image" would be lost.
@@ -302,7 +346,7 @@ def build_agent(checkpointer=None):
         call = AIMessage(
             content="",
             tool_calls=[{"name": "explain_figure",
-                         "args": {"question": question, "deep": deep}, "id": call_id}],
+                          "args": {"question": question, "deep": deep}, "id": call_id}],
         )
         try:
             res = explain.explain_figure(question, _tools._active_doc_ids, deep=deep)
@@ -319,7 +363,7 @@ def build_agent(checkpointer=None):
             if res.get("context"):
                 tool_text += f"\n\nRelated context:\n{res['context']}"
             note = (f"Explained the figure on page {res['page']} with "
-                    f"{res.get('model') or config.LLM_MODEL}")
+                     f"{res.get('model') or config.LLM_MODEL}")
             if res.get("note"):
                 note += f" ({res['note']})"
             final = f"{res['answer']}\n\n*{note}*"
@@ -330,6 +374,39 @@ def build_agent(checkpointer=None):
                 call,
                 ToolMessage(content=tool_text, tool_call_id=call_id, name="explain_figure"),
                 AIMessage(content=final),
+            ]
+        }
+
+    def walkthrough(state: MessagesState):
+        # Phase 1: deterministic page-by-page walkthrough of the requested range.
+        raw = str(state["messages"][-1].content)
+        page_range = _parse_page_range(raw)
+        if not page_range:
+            return {
+                "messages": [
+                    AIMessage(content="Tell me which pages to walk through, e.g. 'pages 1-5'.")
+                ]
+            }
+        start, end = page_range
+        call_id = f"walkthrough-{uuid.uuid4().hex[:8]}"
+        call = AIMessage(
+            content="",
+            tool_calls=[{"name": "read_pages", "args": {"start": start, "end": end}, "id": call_id}],
+        )
+        try:
+            res = _tools.read_pages_text(
+                start, end, _tools._active_doc_ids, describe_figures=True
+            )
+        except Exception as e:  # noqa: BLE001 - report, don't crash the turn
+            res = (
+                f"The walkthrough could not read pages {start}-{end} "
+                f"({type(e).__name__}: {e}). Check that Qdrant is running."
+            )
+        return {
+            "messages": [
+                call,
+                ToolMessage(content=res, tool_call_id=call_id, name="read_pages"),
+                AIMessage(content=res),
             ]
         }
 
@@ -349,6 +426,7 @@ def build_agent(checkpointer=None):
     builder = StateGraph(MessagesState)
     builder.add_node("smalltalk", smalltalk)
     builder.add_node("overview", overview)
+    builder.add_node("walkthrough", walkthrough)  # Phase 1: page-by-page reading
     builder.add_node("vision", vision_node)
     builder.add_node("explain", explain_node)
     builder.add_node("agent", call_model)
@@ -356,11 +434,12 @@ def build_agent(checkpointer=None):
 
     builder.add_conditional_edges(
         START, route,
-        {"smalltalk": "smalltalk", "overview": "overview", "vision": "vision",
-         "explain": "explain", "agent": "agent"},
+        {"smalltalk": "smalltalk", "overview": "overview", "walkthrough": "walkthrough",
+         "vision": "vision", "explain": "explain", "agent": "agent"},
     )
     builder.add_edge("smalltalk", END)
     builder.add_edge("overview", END)
+    builder.add_edge("walkthrough", END)
     builder.add_edge("vision", END)
     builder.add_edge("explain", END)
     builder.add_conditional_edges("agent", tools_condition)  # -> "tools" or END

@@ -124,4 +124,98 @@ def get_document_overview() -> str:
     return "\n\n".join(parts)
 
 
-TOOLS = [search_documents, get_document_overview]
+def _resolve_doc_ids(doc_ids: Optional[Sequence[str]] = None) -> list[str]:
+    """Active documents if scoped, otherwise every uploaded document."""
+    if doc_ids:
+        return list(doc_ids)
+    if _active_doc_ids:
+        return list(_active_doc_ids)
+    return [d["doc_id"] for d in dp.list_documents()]
+
+
+def read_pages_text(
+    start: int,
+    end: int,
+    doc_ids: Optional[Sequence[str]] = None,
+    describe_figures: bool = False,
+) -> str:
+    """Render the 1-indexed inclusive page range [start, end] page by page.
+
+    Text chunks become truncated prose; figure/table chunks add their label,
+    image path, and caption. Figure images are described with the cached VLM
+    only when describe_figures is set (i.e. the user triggered a walkthrough).
+    Every block carries a [Source: ..., page N] marker so the answer can cite
+    pages. The range is clamped to WALKTHROUGH_MAX_PAGES.
+    """
+    try:
+        start, end = int(start), int(end)
+    except (TypeError, ValueError):
+        return "Please give numeric page numbers, e.g. pages 1-5."
+    if end < start:
+        start, end = end, start
+    start = max(1, start)
+    end = max(start, min(end, start + config.WALKTHROUGH_MAX_PAGES - 1))
+
+    ids = _resolve_doc_ids(doc_ids)
+    if not ids:
+        return "No documents have been uploaded yet."
+
+    sources = {d["doc_id"]: d.get("source", "document") for d in dp.list_documents()}
+    parts = [f"Pages {start}-{end}:"]
+    figures = 0
+    for doc_id in ids:
+        chunks = dp.chunks_in_pages(doc_id, start, end)
+        by_page: dict[int, list[Document]] = {}
+        for c in chunks:
+            try:
+                pg = int(c.metadata.get("page", 0))
+            except (TypeError, ValueError):
+                pg = 0
+            by_page.setdefault(pg, []).append(c)
+
+        for pg in sorted(by_page):
+            parts.append(f"\n### Page {pg}")
+            for c in by_page[pg]:
+                meta = c.metadata or {}
+                block = meta.get("block_type", "text")
+                text = " ".join(c.page_content.split())[: config.WALKTHROUGH_CHUNK_CHARS]
+                if block in ("figure", "table"):
+                    if figures >= config.WALKTHROUGH_MAX_FIGURES:
+                        continue
+                    figures += 1
+                    label = meta.get("label") or block.capitalize()
+                    parts.append(f"[{label}] {text}")
+                    image_path = meta.get("image_path")
+                    if image_path:
+                        parts.append(f"[Image: {image_path}]")
+                    if meta.get("caption"):
+                        cap = " ".join(meta["caption"].split())[:200]
+                        parts.append(f"Caption: {cap}")
+                    if describe_figures and block == "figure" and image_path:
+                        try:
+                            from figure_describe import describe_image
+
+                            desc = " ".join(describe_image(image_path).split())
+                            if desc:
+                                parts.append(f"Vision description: {desc[:400]}")
+                        except Exception:  # noqa: BLE001 - VLM is optional; keep the walkthrough
+                            pass
+                else:
+                    parts.append(text)
+                parts.append(f"[Source: {meta.get('source', sources.get(doc_id, 'document'))}, page {pg}]")
+
+    if len(parts) == 1:
+        return f"No extracted content on pages {start}-{end}."
+    return "\n".join(parts)
+
+
+@tool
+def read_pages(start: int, end: int) -> str:
+    """Read a specific range of pages and return their text and figures page by
+    page, with [Source: ..., page N] citations. Use when the user asks to read,
+    walk through, or summarize particular pages such as 'pages 1-5' or 'pages 10
+    to 12'. start and end are 1-indexed inclusive page numbers."""
+    return read_pages_text(start, end, describe_figures=True)
+
+
+TOOLS = [search_documents, get_document_overview, read_pages]

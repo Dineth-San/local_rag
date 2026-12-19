@@ -220,6 +220,66 @@ def summarize_document(pages: list[Document], filename: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Page-range retrieval (Phase 1)
+# ---------------------------------------------------------------------------
+def chunks_in_pages(
+    doc_id: str, start: int, end: int, limit: Optional[int] = None
+) -> list[Document]:
+    """Chunks that belong to or overlap the 1-indexed page range [start, end].
+
+    A chunk is included when its `page` falls inside the range, or when it spans
+    the range (`page <= end` and `page_end >= start`). Results are sorted by
+    (page, chunk_index) so the walkthrough can render them page by page.
+    """
+    start, end = max(1, int(start)), max(1, int(end))
+    if end < start:
+        start, end = end, start
+    limit = limit or config.WALKTHROUGH_MAX_CHUNKS
+
+    ensure_collection()
+    must = [
+        models.FieldCondition(
+            key="metadata.doc_id", match=models.MatchValue(value=doc_id)
+        ),
+        models.FieldCondition(
+            key="metadata.type", match=models.MatchValue(value="chunk")
+        ),
+        # Chunk must start at or before the end of the range.
+        models.FieldCondition(
+            key="metadata.page", range=models.Range(lte=end)
+        ),
+    ]
+    # ...and either start within the range or extend into it from an earlier page.
+    should = [
+        models.FieldCondition(key="metadata.page", range=models.Range(gte=start)),
+        models.FieldCondition(key="metadata.page_end", range=models.Range(gte=start)),
+    ]
+    points, _ = _client.scroll(
+        config.COLLECTION_NAME,
+        scroll_filter=models.Filter(must=must, should=should),
+        limit=limit,
+        with_payload=True,
+    )
+
+    docs = [
+        Document(
+            page_content=p.payload.get("page_content", ""),
+            metadata=p.payload.get("metadata", {}),
+        )
+        for p in points
+    ]
+
+    def _page(d: Document) -> int:
+        try:
+            return int(d.metadata.get("page", 0))
+        except (TypeError, ValueError):
+            return 0
+
+    docs.sort(key=lambda d: (_page(d), d.metadata.get("chunk_index", 0)))
+    return docs[:limit]
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 def document_exists(doc_id: str) -> bool:

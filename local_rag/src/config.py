@@ -58,9 +58,9 @@ EXPLAIN_MAX_HITS = 5              # retrieval results added to the figure's bund
 
 # Vision (Phase 5)
 USE_LAYOUT_PIPELINE = True
-CV_LAB_DIR = "/Users/dineth./Desktop/intel_rag/cv-lab/src"   # run `pwd` in cv-lab to check
-CV_PYTHON = ""                  # empty = auto-find cv-lab's .venv
-LAYOUT_MODEL_OVERRIDE = ""      # empty = use LAYOUT_MODEL from cv_config.
+CV_LAB_DIR = "/Users/dineth./Desktop/intol_rag/cv-lab/src"   
+CV_PYTHON = ""                  
+LAYOUT_MODEL_OVERRIDE = ""      
 
 LAYOUT_PARSE_VLM = False
 VLM_MODEL = "qwen2.5vl:3b"
@@ -70,3 +70,10 @@ VLM_IMAGE_MAX_SIDE = 768
 VLM_TIMEOUT_S = 90
 VLM_KEEP_ALIVE = "30s"
 FIGURE_CACHE_DB = "figure_cache.sqlite"
+
+# Page Range Walkthrough (Phase 1)
+WALKTHROUGH_MAX_PAGES = 5        # max pages read in a single request
+WALKTHROUGH_MAX_FIGURES = 5      # max figure/table entries surfaced per request
+WALKTHROUGH_CHUNK_CHARS = 600    # truncate each chunk's prose in the walkthrough
+WALKTHROUGH_MAX_CHUNKS = 40      # hard cap on chunks pulled for a page range
+PAGE_WALKTHROUGH_MODEL = "llama3.2"  # model used to synthesize the page-by-page answer
