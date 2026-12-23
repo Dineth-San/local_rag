@@ -1,7 +1,8 @@
 # AGENTS.md
 
-Two independent uv/Python projects side by side; there is no root project or root git repo.
-Each subdirectory has its own `.git`, `pyproject.toml`, `uv.lock`, and `.venv`.
+Two uv/Python projects side by side in one repository (root `.git`; no root Python project).
+Each subdirectory has its own `pyproject.toml`, `uv.lock`, and `.venv`.
+Docs: root `README.md` gives the overview; `local_rag/README.md` and `cv-lab/README.md` cover each project.
 
 - `cv-lab/` — PDF layout parser (YOLO/DocLayNet + PyMuPDF), Python 3.12.
 - `local_rag/` — Streamlit RAG app (LangGraph + Qdrant + Ollama), Python 3.14.
