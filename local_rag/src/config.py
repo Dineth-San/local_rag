@@ -76,10 +76,20 @@ WALKTHROUGH_MAX_PAGES = 5        # max pages read in a single request
 WALKTHROUGH_MAX_FIGURES = 5      # max figure/table entries surfaced per request
 WALKTHROUGH_CHUNK_CHARS = 600    # truncate each chunk's prose in the walkthrough
 WALKTHROUGH_MAX_CHUNKS = 40      # hard cap on chunks pulled for a page range
-PAGE_WALKTHROUGH_MODEL = "llama3.2"  # model used to synthesize the page-by-page answer
+PAGE_WALKTHROUGH_MODEL = "qwen3.5:4b"  # narrator (best in eval_walkthrough.py); thinking model → reasoning=False
 
 # Whole-page VLM fallback (Phase 2): image-only / near-empty slides
 WALKTHROUGH_PAGE_MIN_CHARS = 80         # below this much text a page needs the VLM
 WALKTHROUGH_MAX_PAGE_DESCRIPTIONS = 3   # cap whole-page VLM calls per request
 WALKTHROUGH_PAGE_ZOOM = 2.0             # PDF render zoom for whole-page images
 WALKTHROUGH_PAGE_IMG_DIR = "walkthrough_pages"  # cache dir under local_rag/src
+
+# Narrative synthesis (Phase 3): turn the extracted pages into a readable walkthrough.
+# Natural-language requests use the model; an explicit /pages request stays raw.
+WALKTHROUGH_SYNTHESIZE = True           # False = always answer with the raw extraction
+WALKTHROUGH_NUM_CTX = 8192
+WALKTHROUGH_MAX_MATERIAL_CHARS = 12000  # cap on extracted material sent to the model
+
+# Narration cache (Phase 5): repeat requests for the same pages return instantly.
+WALKTHROUGH_CACHE = True
+WALKTHROUGH_CACHE_DB = "walkthrough_cache.sqlite"  # under local_rag/src

@@ -5,6 +5,7 @@ Run with:  streamlit run app.py
 
 import hashlib
 import os
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -127,6 +128,13 @@ def ingest_uploads(files, use_layout: bool = False) -> bool:
 # ---------------------------------------------------------------------------
 # Chat rendering
 # ---------------------------------------------------------------------------
+def _image_caption(path: str) -> str:
+    m = re.search(r"_p(\d+)\.png$", Path(path).name)
+    if "walkthrough_pages" in path and m:
+        return f"Page {m.group(1)} (rendered for the vision model)"
+    return "Figure the vision model looked at"
+
+
 def render_message(msg: dict) -> None:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
@@ -145,11 +153,15 @@ def render_message(msg: dict) -> None:
 
         for image_path in msg.get("images") or []:
             if Path(image_path).exists():
-                st.image(image_path, caption="Figure the vision model looked at", width=480)
+                st.image(image_path, caption=_image_caption(image_path), width=480)
 
         if msg.get("vision"):
             with st.expander("What the vision model saw"):
                 st.write(msg["vision"])
+
+        if msg.get("pages"):
+            with st.expander("Show extracted pages"):
+                st.code(msg["pages"], language="text")
 
         if msg.get("tool_calls") is not None:
             with st.expander("How I answered"):
@@ -241,7 +253,7 @@ for message in st.session_state.messages:
 
 st.caption("Tip: ask “explain the theory behind Figure 1” for a grounded explanation, "
            "prefix with /look, /explain, or /deep, or ask “walk me through pages 1-5” "
-           "(or “/pages 1 5”) for a page-by-page walkthrough.")
+           "for a narrated walkthrough (“/pages 1 5” gives the raw extraction).")
 
 prompt = st.chat_input("Ask about your documents", disabled=not docs)
 if prompt:
@@ -251,15 +263,28 @@ if prompt:
 
     try:
         tools.set_active_documents(selected or None)
-        with st.spinner("Thinking..."):
-            res = agent.ask(prompt, st.session_state.thread_id)
+        with st.chat_message("assistant"):
+            placeholder = st.empty()
+            placeholder.markdown("Thinking...")
+            streamed = ""
+            res = None
+            for ev in agent.ask_stream(prompt, st.session_state.thread_id):
+                if ev["type"] == "token":
+                    streamed += ev["text"]
+                    placeholder.markdown(streamed + "▌")
+                elif ev["type"] == "done":
+                    res = ev["result"]
+        res = res or {}
+        answer = res.get("answer") or streamed or "I couldn't produce an answer."
+        pages_raw = res.get("pages", "")
         assistant_msg = {
             "role": "assistant",
-            "content": res["answer"] or "I couldn't produce an answer.",
-            "sources": res["sources"],
-            "tool_calls": res["tool_calls"],
+            "content": answer,
+            "sources": res.get("sources", []),
+            "tool_calls": res.get("tool_calls"),
             "images": res.get("images", []),
             "vision": res.get("vision", ""),
+            "pages": pages_raw if pages_raw.strip() and pages_raw.strip() != answer.strip() else "",
         }
     except Exception as e:
         assistant_msg = {
@@ -269,4 +294,4 @@ if prompt:
             "tool_calls": None,
         }
     st.session_state.messages.append(assistant_msg)
-    render_message(assistant_msg)
+    st.rerun()

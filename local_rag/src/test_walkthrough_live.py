@@ -1,4 +1,4 @@
-"""Live tests for the page-range walkthrough (Phase 1 + Phase 2).
+"""Live tests for the page-range walkthrough (Phase 1-3).
 
 Needs Qdrant and an ingested document (layout-aware parse preferred). Ollama is
 only used if you pass --vlm (whole-page/figure descriptions) or --agent (full
@@ -145,12 +145,32 @@ def main() -> None:
         print("\n== H. Full graph turn (--agent) ==")
         import uuid
         tools.set_active_documents([doc_id])
-        res = agent.ask("walk me through pages 1-2", thread_id=f"wl-{uuid.uuid4().hex[:8]}")
-        ck("the walkthrough route was taken",
-           bool(res["tool_calls"]) and res["tool_calls"][0]["name"] == "read_pages",
-           str(res["tool_calls"]))
-        ck("the answer starts with the page range", res["answer"].startswith("Pages 1-2:"), res["answer"][:80])
-        ck("sources were extracted", bool(res["sources"]), str(res["sources"]))
+        raw_res = agent.ask("/pages 1 2", thread_id=f"wl-raw-{uuid.uuid4().hex[:8]}")
+        ck("the raw /pages route was taken",
+           bool(raw_res["tool_calls"]) and raw_res["tool_calls"][0]["name"] == "read_pages",
+           str(raw_res["tool_calls"]))
+        ck("a /pages answer is the raw extraction",
+           raw_res["answer"].startswith("Pages 1-2:"), raw_res["answer"][:80])
+        ck("sources were extracted", bool(raw_res["sources"]), str(raw_res["sources"]))
+
+        nat_res = agent.ask("walk me through pages 1-2", thread_id=f"wl-nat-{uuid.uuid4().hex[:8]}")
+        ck("the natural-language walkthrough route was taken",
+           bool(nat_res["tool_calls"]) and nat_res["tool_calls"][0]["name"] == "read_pages",
+           str(nat_res["tool_calls"]))
+        ck("a natural-language answer is non-empty", bool(nat_res["answer"].strip()))
+        ck("sources were extracted from the narrated turn", bool(nat_res["sources"]),
+           str(nat_res["sources"]))
+        ck("the narrated turn used the narrator",
+           "Narrated from pages 1-2 with" in nat_res["answer"], nat_res["answer"][-160:])
+        ck("the narrated turn covers each page with a citation",
+           "Page 1" in nat_res["answer"] and "Page 2" in nat_res["answer"]
+           and ("(p. 1)" in nat_res["answer"] or "(p.1)" in nat_res["answer"]),
+           nat_res["answer"][:200])
+        ck("the raw extraction is exposed for the UI", "### Page 1" in raw_res.get("pages", ""),
+           str(raw_res.get("pages", ""))[:120])
+        ck("the narrated turn also exposes the raw pages",
+           "### Page 1" in nat_res.get("pages", ""), str(nat_res.get("pages", ""))[:120])
+        print(f"   narrated: {nat_res['answer'].splitlines()[0][:120]}")
 
     print(f"\n{sum(results)}/{len(results)} checks passed")
     sys.exit(0 if all(results) else 1)

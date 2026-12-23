@@ -6,6 +6,7 @@ import uuid
 
 from langchain_core.messages import (
     AIMessage,
+    AIMessageChunk,
     HumanMessage,
     SystemMessage,
     ToolMessage,
@@ -20,6 +21,7 @@ import explain
 import link_context as LC
 import tools as _tools
 import vision
+import walkthrough as WT
 from tools import TOOLS, get_document_overview
 
 SYSTEM_PROMPT = """You answer questions about the user's uploaded documents.
@@ -402,11 +404,20 @@ def build_agent(checkpointer=None):
                 f"The walkthrough could not read pages {start}-{end} "
                 f"({type(e).__name__}: {e}). Check that Qdrant is running."
             )
+        # Phase 3: narrate natural-language requests; an explicit /pages request stays raw.
+        final = res
+        if config.WALKTHROUGH_SYNTHESIZE and not _FORCE_PAGES_RE.match(raw):
+            synth = WT.synthesize(res, start, end, question=raw)
+            if synth.get("ok"):
+                final = (
+                    f"{synth['answer']}\n\n*Narrated from pages {start}-{end} with "
+                    f"{synth['model']}; use `/pages {start} {end}` for the raw extraction.*"
+                )
         return {
             "messages": [
                 call,
                 ToolMessage(content=res, tool_call_id=call_id, name="read_pages"),
-                AIMessage(content=res),
+                AIMessage(content=final),
             ]
         }
 
@@ -471,6 +482,7 @@ def summarize_turn(messages) -> dict:
     sources: list[tuple[str, int]] = []
     images: list[str] = []
     vision_text = ""
+    pages_text = ""
     for m in turn:
         if isinstance(m, AIMessage) and m.tool_calls:
             tool_calls += [{"name": c["name"], "args": c["args"]} for c in m.tool_calls]
@@ -485,6 +497,8 @@ def summarize_turn(messages) -> dict:
             vm = _VISION_RE.search(content)
             if vm and not vision_text:
                 vision_text = vm.group(1).strip()
+            if getattr(m, "name", "") == "read_pages":
+                pages_text = f"{pages_text}\n\n{content}".strip() if pages_text else content
 
     answer = ""
     if turn and isinstance(turn[-1], AIMessage):
@@ -495,13 +509,61 @@ def summarize_turn(messages) -> dict:
         "sources": sources,
         "images": images,
         "vision": vision_text,
+        "pages": pages_text,
     }
 
 
+def _message_text(message) -> str:
+    """Text content of a streamed chunk (string or list of content blocks)."""
+    content = getattr(message, "content", message)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for part in content:
+            if isinstance(part, str):
+                out.append(part)
+            elif isinstance(part, dict):
+                out.append(str(part.get("text", "")))
+            else:
+                out.append(str(getattr(part, "text", "")))
+        return "".join(out)
+    return ""
+
+
 def ask(question: str, thread_id: str) -> dict:
-    """Run one user turn. Returns {'answer', 'tool_calls', 'sources', 'images', 'vision'}."""
+    """Run one user turn. Returns {'answer', 'tool_calls', 'sources', 'images', 'vision', 'pages'}."""
     result = get_agent().invoke(
         {"messages": [HumanMessage(content=question)]},
         {"configurable": {"thread_id": thread_id}},
     )
     return summarize_turn(result["messages"])
+
+
+def ask_stream(question: str, thread_id: str, graph=None):
+    """Run one user turn, yielding events as they arrive.
+
+    Events: {'type': 'token', 'text': ...} for generated text, then a final
+    {'type': 'done', 'result': {...}} with the same summary as ask().
+    Routes that produce no streamed tokens (e.g. cached narrations or the
+    overview) simply yield no token events before 'done'.
+    """
+    graph = graph or get_agent()
+    inputs = {"messages": [HumanMessage(content=question)]}
+    cfg = {"configurable": {"thread_id": thread_id}}
+    collected = []
+    for mode, payload in graph.stream(inputs, cfg, stream_mode=["messages", "updates"]):
+        if mode == "messages":
+            chunk, _meta = payload
+            # Only real LLM token chunks; node-returned AIMessage/ToolMessage also surface here.
+            if not isinstance(chunk, AIMessageChunk):
+                continue
+            text = _message_text(chunk)
+            if text:
+                yield {"type": "token", "text": text}
+        elif mode == "updates":
+            for _node, update in (payload or {}).items():
+                for m in (update or {}).get("messages", []) or []:
+                    collected.append(m)
+    result = summarize_turn([HumanMessage(content=question)] + collected)
+    yield {"type": "done", "result": result}

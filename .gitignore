@@ -35,6 +35,7 @@ qdrant_storage/
 *.db
 temp.pdf
 local_rag/src/walkthrough_pages/
+local_rag/src/walkthrough_eval/
 
 # Per-project PDFs/outputs (kept out of local_rag only; cv-lab PDFs are tracked)
 local_rag/**/*.pdf

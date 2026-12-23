@@ -31,8 +31,12 @@ Current environment quirks — verify before trusting docstrings:
 - `test_links_retrieval.py` is offline (no Qdrant/Ollama): `uv run --no-project python test_links_retrieval.py`.
 - `test_links_live.py` is live (Qdrant + Ollama embeddings, no LLM): `uv run --no-project python test_links_live.py`.
 - `test_explain_offline.py` is offline (injected vision/retrieval/LLM): `uv run --no-project python test_explain_offline.py`.
+- `test_walkthrough_offline.py` (injected chunks/VLM/renderer) and `test_walkthrough_synth_offline.py`
+  (injected LLM) are offline; `test_walkthrough_live.py` is live (Qdrant; `--vlm`, `--agent` opt-in).
 - `eval_phase_e.py` is the Phase E evaluation (Qdrant + Ollama; 10 questions x 3 models,
   writes `phase_e_out/report.md`): `uv run --no-project python eval_phase_e.py [--models a,b]`.
+- `eval_walkthrough.py` evaluates walkthrough narration models (Qdrant + Ollama; 4 page ranges,
+  writes `walkthrough_eval/report.md`): `uv run --no-project python eval_walkthrough.py [--doc test]`.
 - The `local-rag = "local_rag:main"` console script is nonfunctional (no such module); the
   Streamlit app is the real entrypoint.
 
@@ -91,11 +95,26 @@ Current environment quirks — verify before trusting docstrings:
   outside the document). Triggered by theory/why/how-it-works wording about a figure, or the
   `/explain` and `/deep` prefixes (`DEEP_EXPLAIN_MODEL` unloads the VLM first). `agent.summarize_turn`
   returns `vision` so the app shows a "What the vision model saw" expander.
+- Page walkthrough (Phase 1-5): page-range wording routes deterministically to the `walkthrough`
+  node (`read_pages` tool, `document_processor.chunks_in_pages`), rendering cited text/figure
+  chunks per page and descriptive figures via cached VLM. Image-only/near-empty pages fall back to
+  a whole-page render (`page_render.py` → `cv-lab/src/render_page.py`); `layout_ingest.py` saves
+  the uploaded PDF as `source.pdf` so the fallback works later. Natural-language requests are
+  narrated by `walkthrough.py` with `PAGE_WALKTHROUGH_MODEL` (grounded, per-page, falls back to raw
+  on failure); an explicit `/pages` request stays raw. Narrations are cached in
+  `walkthrough_cache.sqlite` keyed by model + full prompt (`WALKTHROUGH_CACHE`); `summarize_turn`
+  returns the raw `pages` extraction so the app can show a "Show extracted pages" expander.
+  Knobs: `WALKTHROUGH_*` in `config.py`.
 - Installed Ollama models and current defaults: `llama3.2` (agent), `qwen3.5:4b`
-  (`EXPLAIN_MODEL`), `qwen2.5-coder:7b` (`DEEP_EXPLAIN_MODEL`), `qwen2.5vl:3b` (vision).
-  `qwen3.5` is a thinking model; `explain._make_llm` passes `reasoning=False` or its content is empty.
-- `agent.py` routes deterministically (smalltalk/overview/explain/vision/agent) before tool calls;
-  tool docstrings in `tools.py` are prompts the 3B model sees.
+  (`EXPLAIN_MODEL`, `PAGE_WALKTHROUGH_MODEL`), `qwen2.5-coder:7b` (`DEEP_EXPLAIN_MODEL`),
+  `qwen2.5vl:3b` (vision).
+  `qwen3.5` is a thinking model; `explain._make_llm`/`walkthrough._make_llm` pass `reasoning=False`
+  or its content is empty.
+- `agent.py` routes deterministically (smalltalk/overview/explain/vision/walkthrough/agent) before
+  tool calls; tool docstrings in `tools.py` are prompts the 3B model sees.
+- Streaming: `agent.ask_stream(question, thread_id)` yields `{'type': 'token'}` events then
+  `{'type': 'done', 'result'}` (same summary as `ask()`); the Streamlit app renders tokens live and
+  reruns with the full message (sources/images/expanders) when done.
 - Figure descriptions are cached in `figure_cache.sqlite`; chat memory in `chat_memory.sqlite`.
 
 ## Generated / gitignored (do not commit)
